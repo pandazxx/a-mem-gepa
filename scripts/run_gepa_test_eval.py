@@ -65,6 +65,9 @@ def main(
     model = cfg["models"]["paper_repro_model"]
     k = retrieve_k if retrieve_k is not None else gepa_cfg.get("retrieve_k", 10)
     task_think = bool(cfg.get("paper_repro", {}).get("thinking", False))
+    # Proxy settings live in the single-component section (docs/decisions/0020).
+    stage_cfg = cfg.get("gepa_single_component", {})
+    competitors_k = stage_cfg.get("proxy_competitors_k", gepa_cfg.get("proxy_competitors_k", 10))
     resamples = cfg.get("evaluation", {}).get("bootstrap_resamples", 10_000)
 
     baseline_source = baseline_dir or gepa_cfg["seed_candidate_dir"]
@@ -119,7 +122,11 @@ def main(
     if backend == "ollama":
         typer.echo(f"  task thinking:   {'ON' if task_think else 'off'} (paper_repro.thinking, same for both arms)")
     if proxy_mode != "none":
-        typer.echo(f"  evaluation:      PROXY '{proxy_mode}' for the candidate arm (surrogate; baseline arm = cached full build)")
+        typer.echo(
+            f"  evaluation:      PROXY '{proxy_mode}' for the candidate arm"
+            + (f", top-{competitors_k} competitors per question" if proxy_mode == "competitors" else "")
+            + " (surrogate; baseline arm = cached full build)"
+        )
     typer.echo(f"  cost:            up to {arms * len(convs)} memory builds (fewer if cached) + {arms * len(instances)} questions")
     typer.echo(f"  bootstrap:       {resamples} paired resamples")
     typer.echo(f"  run dir:         {run_dir}{'  (RESUMING -- progress logs found)' if resuming else ''}")
@@ -158,7 +165,7 @@ def main(
                 "frozen_components": {c: t for c, t in baseline.items() if c != "note_construction"},
                 "seed_candidate": baseline,
                 "proxy_mode": proxy_mode,
-                "proxy_competitors_k": gepa_cfg.get("proxy_competitors_k", 10),
+                "proxy_competitors_k": competitors_k,
             }
             if proxy_mode != "none"
             else {}
