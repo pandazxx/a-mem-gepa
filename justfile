@@ -58,6 +58,12 @@ gepa-smoke config="configs/base.yaml" *args="":
 eval candidate config="configs/base.yaml":
     uv run python scripts/run_eval.py --candidate {{candidate}} --config {{config}}
 
+# One-time: move a build cache written before it was keyed by backend/model
+# into the keyed layout, asserting which model built it. Dry run without --yes.
+#   just migrate-gepa-cache ollama qwen3.5:9b --yes
+migrate-gepa-cache backend model *args="":
+    uv run python scripts/migrate_gepa_cache.py {{backend}} {{model}} {{args}}
+
 # Held-out test comparison on the paper-reproduction pipeline (docs/decisions/
 # 0018): the paper's baseline prompts vs. a GEPA candidate directory (the 4
 # files under results/<run>/best_candidate/), every question of the 3 test

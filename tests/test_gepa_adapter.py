@@ -401,7 +401,7 @@ def test_interrupted_build_resumes_from_its_last_turn_checkpoint(fake_repro):
     last checkpoint, not from turn 0, and keeps the pre-interruption trace."""
     adapter = fake_repro(checkpoint_every_turns=1)
     group = _group()
-    build_dir = adapter.cache_dir / candidate_hash(CANDIDATE) / f"conv-a_t{len(TURNS)}"
+    build_dir = adapter.build_cache_dir / candidate_hash(CANDIDATE) / f"conv-a_t{len(TURNS)}"
     partial_state = build_dir / "partial" / "state.pkl"
 
     _FakeAgent.fail_after_turns = 2  # dies while processing turn 3 of 3
@@ -429,7 +429,7 @@ def test_interrupted_build_resumes_from_its_last_turn_checkpoint(fake_repro):
 def test_unusable_build_checkpoint_falls_back_to_a_full_rebuild(fake_repro):
     adapter = fake_repro(checkpoint_every_turns=1)
     group = _group()
-    build_dir = adapter.cache_dir / candidate_hash(CANDIDATE) / f"conv-a_t{len(TURNS)}"
+    build_dir = adapter.build_cache_dir / candidate_hash(CANDIDATE) / f"conv-a_t{len(TURNS)}"
     partial_dir = build_dir / "partial"
     partial_dir.mkdir(parents=True)
     (partial_dir / "state.pkl").write_bytes(b"not a pickle")
@@ -519,3 +519,82 @@ def test_adapter_exposes_the_optional_gepa_protocol_hook_as_none(fake_repro):
     made every reflection step fail and the smoke run propose nothing."""
     adapter = fake_repro()
     assert adapter.propose_new_texts is None
+
+
+def _fake_ollama(monkeypatch):
+    """backend='ollama' installs the think=False patch, which imports the
+    optional `ollama` package; stub it so these tests don't depend on it."""
+    mod = types.ModuleType("ollama")
+    mod.chat = lambda *a, **k: {"message": {"content": ""}}
+    monkeypatch.setitem(sys.modules, "ollama", mod)
+
+
+def test_build_cache_is_keyed_by_backend_and_model(fake_repro, monkeypatch):
+    """Same prompts under a different task model build a different memory;
+    they must not share a cache entry (the k-sweep had this bug, PR #7)."""
+    from amem_gepa.gepa_adapter import build_cache_signature
+
+    _fake_ollama(monkeypatch)
+
+    assert build_cache_signature("ollama", "qwen3.5:9b") == "ollama_qwen3.5-9b"
+    assert build_cache_signature("openai", "openai/gpt-4o-mini") == "openai_openai-gpt-4o-mini"
+
+    a = fake_repro(backend="ollama", model="qwen3.5:9b")
+    group = _group()
+    a.evaluate([group], CANDIDATE)
+    build_dir = a.build_cache_dir / candidate_hash(CANDIDATE) / f"conv-a_t{len(TURNS)}"
+    assert a.build_cache_dir == a.cache_dir / "ollama_qwen3.5-9b"
+    assert (build_dir / "memories.pkl").exists()
+    assert json.loads((build_dir / "build_meta.json").read_text())["model"] == "qwen3.5:9b"
+
+    b = fake_repro(backend="ollama", model="llama3.2:1b")  # same cache_dir, other model
+    b.evaluate([group], CANDIDATE)
+    assert b.builds_performed == 1 and b.build_cache_hits == 0, "another model must rebuild"
+
+    c = fake_repro(backend="ollama", model="qwen3.5:9b")
+    c.evaluate([group], CANDIDATE)
+    assert c.builds_performed == 0 and c.build_cache_hits == 1
+
+
+def test_cache_entry_with_foreign_meta_is_ignored(fake_repro, monkeypatch):
+    _fake_ollama(monkeypatch)
+    a = fake_repro(backend="ollama", model="qwen3.5:9b")
+    group = _group()
+    a.evaluate([group], CANDIDATE)
+    meta_path = a.build_cache_dir / candidate_hash(CANDIDATE) / f"conv-a_t{len(TURNS)}" / "build_meta.json"
+    meta = json.loads(meta_path.read_text())
+    meta["model"] = "something-else"
+    meta_path.write_text(json.dumps(meta))
+
+    b = fake_repro(backend="ollama", model="qwen3.5:9b")
+    b.evaluate([group], CANDIDATE)
+    assert b.builds_performed == 1 and b.build_cache_hits == 0
+
+
+def test_legacy_cache_layout_is_detected_and_migrated(fake_repro, tmp_path, caplog, monkeypatch):
+    from amem_gepa.gepa_adapter import legacy_cache_entries, migrate_legacy_cache
+
+    _fake_ollama(monkeypatch)
+
+    cache = tmp_path / "gepa_cache"
+    h = candidate_hash(CANDIDATE)
+    legacy_build = cache / h / f"conv-a_t{len(TURNS)}"
+    legacy_build.mkdir(parents=True)
+    (legacy_build / "memories.pkl").write_bytes(b"x")
+    (cache / "not-a-hash").mkdir()
+
+    assert [p.name for p in legacy_cache_entries(cache)] == [h]
+    caplog.set_level(logging.WARNING, logger="amem_gepa.gepa_adapter")
+    fake_repro(backend="ollama", model="qwen3.5:9b", cache_dir=cache)
+    assert "legacy build-cache entries" in caplog.text
+    assert "just migrate-gepa-cache ollama qwen3.5:9b --yes" in caplog.text
+
+    moved = migrate_legacy_cache(cache, "ollama", "qwen3.5:9b")
+    assert moved == [(cache / h, cache / "ollama_qwen3.5-9b" / h)]
+    assert not (cache / h).exists()
+    meta = json.loads((cache / "ollama_qwen3.5-9b" / h / f"conv-a_t{len(TURNS)}" / "build_meta.json").read_text())
+    assert meta["model"] == "qwen3.5:9b" and meta["conversation_id"] == "conv-a" and meta["n_turns"] == len(TURNS)
+    assert legacy_cache_entries(cache) == []
+    # Second run is a no-op and never overwrites.
+    (cache / h).mkdir()
+    assert migrate_legacy_cache(cache, "ollama", "qwen3.5:9b") == []
