@@ -42,6 +42,14 @@ def main(
     run_label: str = typer.Option(None, "--run-label", help="Results dir name; default: test_eval_<candidate dir name>. Reuse to resume."),
     retrieve_k: int = typer.Option(None, "--retrieve-k", help="Top-k at answer time for BOTH arms; default: gepa.retrieve_k from the config (what training used)."),
     yes: bool = typer.Option(False, "--yes", help="Actually run (otherwise: print the plan and exit)."),
+    proxy: str = typer.Option(
+        None,
+        "--proxy",
+        help="'evidence' or 'competitors': score the candidate arm on the baseline-built memory with only "
+        "the question-relevant notes re-constructed (docs/decisions/0020). Candidate must differ from the "
+        "baseline in note_construction only. Refused on the test split -- this is the calibration / "
+        "surrogate path, never a reported number.",
+    ),
 ):
     load_dotenv()
 
@@ -57,6 +65,9 @@ def main(
     model = cfg["models"]["paper_repro_model"]
     k = retrieve_k if retrieve_k is not None else gepa_cfg.get("retrieve_k", 10)
     task_think = bool(cfg.get("paper_repro", {}).get("thinking", False))
+    # Proxy settings live in the single-component section (docs/decisions/0020).
+    stage_cfg = cfg.get("gepa_single_component", {})
+    competitors_k = stage_cfg.get("proxy_competitors_k", gepa_cfg.get("proxy_competitors_k", 10))
     resamples = cfg.get("evaluation", {}).get("bootstrap_resamples", 10_000)
 
     baseline_source = baseline_dir or gepa_cfg["seed_candidate_dir"]
@@ -76,10 +87,27 @@ def main(
             typer.echo("Candidate is byte-identical to the baseline -- nothing to compare.")
             raise typer.Exit(code=1)
 
+    proxy_mode = proxy or "none"
+    if proxy_mode != "none":
+        from amem_gepa.gepa_stages import changed_components
+
+        if proxy_mode not in ("evidence", "competitors"):
+            typer.echo(f"ERROR: --proxy must be 'evidence' or 'competitors', got {proxy_mode!r}")
+            raise typer.Exit(code=1)
+        if split == "test":
+            typer.echo("ERROR: --proxy is a surrogate for calibration/training; the test split is full builds only (docs/decisions/0018, 0020).")
+            raise typer.Exit(code=1)
+        if cand is None or changed_components(cand, baseline) != ["note_construction"]:
+            typer.echo("ERROR: --proxy requires a candidate that differs from the baseline in note_construction only.")
+            raise typer.Exit(code=1)
+
     instances = load_split(split)
     convs = sorted({i.conversation_id for i in instances})
     vs = f"vs_{Path(baseline_dir).parent.name}_" if baseline_dir else ""
-    label = run_label or f"test_eval_{Path(candidate).parent.name + '_' if candidate else ''}{vs}{split}"
+    label = run_label or (
+        f"test_eval_{Path(candidate).parent.name + '_' if candidate else ''}{vs}{split}"
+        + (f"_proxy_{proxy_mode}" if proxy_mode != "none" else "")
+    )
     run_dir = Path("results") / label
     arms = 2 if cand is not None else 1
     resuming = any(run_dir.glob("qa_progress_*.jsonl"))
@@ -93,6 +121,12 @@ def main(
     typer.echo(f"  retrieve_k:      {k} (same for both arms)")
     if backend == "ollama":
         typer.echo(f"  task thinking:   {'ON' if task_think else 'off'} (paper_repro.thinking, same for both arms)")
+    if proxy_mode != "none":
+        typer.echo(
+            f"  evaluation:      PROXY '{proxy_mode}' for the candidate arm"
+            + (f", top-{competitors_k} competitors per question" if proxy_mode == "competitors" else "")
+            + " (surrogate; baseline arm = cached full build)"
+        )
     typer.echo(f"  cost:            up to {arms * len(convs)} memory builds (fewer if cached) + {arms * len(instances)} questions")
     typer.echo(f"  bootstrap:       {resamples} paired resamples")
     typer.echo(f"  run dir:         {run_dir}{'  (RESUMING -- progress logs found)' if resuming else ''}")
@@ -126,6 +160,16 @@ def main(
         log_every=gepa_cfg.get("progress_log_every", 10),
         stats_path=run_dir / "adapter_stats.json",
         task_think=task_think,
+        **(
+            {
+                "frozen_components": {c: t for c, t in baseline.items() if c != "note_construction"},
+                "seed_candidate": baseline,
+                "proxy_mode": proxy_mode,
+                "proxy_competitors_k": competitors_k,
+            }
+            if proxy_mode != "none"
+            else {}
+        ),
     )
     report = run_test_eval(
         adapter,
@@ -136,7 +180,8 @@ def main(
         bootstrap_resamples=resamples,
         meta={"config": config, "backend": backend, "model": model, "retrieve_k": k, "split": split,
               "task_thinking": task_think,
-              "candidate_dir": candidate, "baseline_dir": baseline_source},
+              "candidate_dir": candidate, "baseline_dir": baseline_source,
+              "proxy_mode": proxy_mode},
     )
     typer.echo("\n" + (run_dir / "summary.md").read_text())
     typer.echo(json.dumps(report["adapter_stats"], indent=2))
