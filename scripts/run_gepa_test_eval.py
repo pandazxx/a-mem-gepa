@@ -180,7 +180,6 @@ def main(
         bootstrap_resamples=resamples,
         meta={"config": config, "backend": backend, "model": model, "retrieve_k": k, "split": split,
               "task_thinking": task_think,
-              "candidate_dir": candidate, "baseline_dir": baseline_source},
               "candidate_dir": candidate, "baseline_dir": baseline_source,
               "proxy_mode": proxy_mode},
     )

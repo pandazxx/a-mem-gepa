@@ -910,7 +910,10 @@ class AMemGEPAAdapter:
         sampled competitors, evolution inputs, consolidation timing)."""
         seed_hash = candidate_hash(self.seed_candidate)
         seed_paths = self._cache_paths(seed_hash, conv_id, len(turns))
-        if not seed_paths["memories"].exists():
+        # Same backend/model/thinking check the normal cache path applies
+        # (build_meta.json, ADRs 0016/0021): a seed build made under other
+        # settings is a miss, and _build_or_load rebuilds and re-stamps it.
+        if not seed_paths["memories"].exists() or not self._cache_entry_matches(seed_paths):
             # One-time: the seed build is the thing every proxy evaluation of
             # this conversation reuses. Built through the normal path so it is
             # cached (and checkpointed) exactly like any other build.
