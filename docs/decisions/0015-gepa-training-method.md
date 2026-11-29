@@ -2,7 +2,15 @@
 
 ## Status
 
-Accepted (2026-09-19). Closes milestone 3's deferred question ("decide the
+Accepted (2026-09-19). **Correction (2026-11-29):** the build cache is keyed
+by `(backend, model, candidate hash, conversation, turn count)`, not by
+candidate hash and conversation alone as written below -- the same prompts
+build a different memory under a different task model, and the original key
+would have silently reused one model's memories for another (the k-sweep had
+the identical bug, fixed in PR #7). Layout is
+`results/gepa_cache/<backend>_<model>/<hash>/<conv>_t<N>/` with a
+`build_meta.json` per build; pre-existing caches are moved with
+`just migrate-gepa-cache <backend> <model> --yes`. Closes milestone 3's deferred question ("decide the
 GEPA trainset composition", docs/00-proposal.md) and the adversarial reward
 direction left open in [0013](0013-paper-reproduction-pipeline.md).
 

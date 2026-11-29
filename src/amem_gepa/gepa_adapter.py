@@ -42,9 +42,11 @@ import json
 import logging
 import os
 import pickle
+import re
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -92,6 +94,56 @@ def reference_answer(q: LoCoMoInstance) -> str:
     if q.is_adversarial:
         return str(q.adversarial_answer or "")
     return "" if q.gold_answer is None else str(q.gold_answer)
+
+
+_HASH_DIR = re.compile(r"^[0-9a-f]{16}$")
+
+
+def build_cache_signature(backend: str, model: str) -> str:
+    """Path-safe name for the (backend, model) a memory was built with --
+    the first component of every build-cache path. 'ollama' + 'qwen3.5:9b'
+    -> 'ollama_qwen3.5-9b'; 'openai' + 'openai/gpt-4o-mini' ->
+    'openai_openai-gpt-4o-mini'."""
+    return re.sub(r"[^A-Za-z0-9._-]+", "-", f"{backend}_{model}").strip("-")
+
+
+def legacy_cache_entries(cache_dir: Path) -> list[Path]:
+    """Candidate-hash directories sitting directly under cache_dir: the
+    layout used before builds were keyed by backend/model."""
+    if not cache_dir.is_dir():
+        return []
+    return sorted(p for p in cache_dir.iterdir() if p.is_dir() and _HASH_DIR.match(p.name))
+
+
+def migrate_legacy_cache(cache_dir: Path, backend: str, model: str) -> list[tuple[Path, Path]]:
+    """Move every legacy cache_dir/<hash>/ into cache_dir/<signature>/<hash>/
+    and stamp each build dir with a build_meta.json naming the backend/model
+    the caller asserts built them. Refuses to overwrite: a hash that already
+    exists under the signature is skipped and reported. Returns the
+    (from, to) pairs that were moved."""
+    target_root = cache_dir / build_cache_signature(backend, model)
+    moved: list[tuple[Path, Path]] = []
+    for src in legacy_cache_entries(cache_dir):
+        dst = target_root / src.name
+        if dst.exists():
+            logger.warning("skipping %s: %s already exists", src, dst)
+            continue
+        target_root.mkdir(parents=True, exist_ok=True)
+        os.replace(src, dst)
+        for build_dir in sorted(p for p in dst.iterdir() if p.is_dir()):
+            conv, _, turns = build_dir.name.rpartition("_t")
+            meta = {
+                "backend": backend,
+                "model": model,
+                "candidate_hash": src.name,
+                "conversation_id": conv,
+                "n_turns": int(turns) if turns.isdigit() else None,
+                "created_at": None,
+                "migrated_at": datetime.now().isoformat(timespec="seconds"),
+            }
+            (build_dir / "build_meta.json").write_text(json.dumps(meta, indent=2))
+        moved.append((src, dst))
+    return moved
 
 
 # Run-level counters persisted to `stats_path` after every evaluate() so a
@@ -179,6 +231,22 @@ class AMemGEPAAdapter:
         self.retrieve_k = retrieve_k
         self.temperature_c5 = temperature_c5
         self.cache_dir = Path(cache_dir)
+        # Builds are keyed by (backend, model) as well as by candidate hash:
+        # the same prompts build a different memory under a different task
+        # model, and before this the key silently ignored that (the k-sweep
+        # had the same bug, fixed in PR #7). Legacy entries written straight
+        # under cache_dir/<hash>/ must be migrated with
+        # scripts/migrate_gepa_cache.py (just migrate-gepa-cache).
+        self.cache_signature = build_cache_signature(backend, model)
+        self.build_cache_dir = self.cache_dir / self.cache_signature
+        legacy = legacy_cache_entries(self.cache_dir)
+        if legacy:
+            logger.warning(
+                "%d legacy build-cache entries found directly under %s (written before the cache was "
+                "keyed by backend/model). They will NOT be used. If they were built with %s/%s, run: "
+                "just migrate-gepa-cache %s %s --yes",
+                len(legacy), self.cache_dir, backend, model, backend, model,
+            )  # fmt: skip
         self.adversarial_scoring = adversarial_scoring
         self.max_reflection_examples = max_reflection_examples
         # docs/decisions/0017: an in-progress build checkpoints (memories +
@@ -364,14 +432,45 @@ class AMemGEPAAdapter:
         # n_turns in the path keeps truncated smoke builds (docs/decisions/
         # 0015's smoke addendum) from colliding with full builds of the
         # same conversation under the same candidate.
-        base = self.cache_dir / cand_hash / f"{conv_id}_t{n_turns}"
+        base = self.build_cache_dir / cand_hash / f"{conv_id}_t{n_turns}"
         return {
             "dir": base,
             "memories": base / "memories.pkl",
             "retriever": base / "retriever.pkl",
             "retriever_embeddings": base / "retriever_embeddings.npy",
             "trace": base / "build_trace.json",
+            "meta": base / "build_meta.json",
         }
+
+    def _build_meta(self, cand_hash: str, conv_id: str, n_turns: int) -> dict:
+        return {
+            "backend": self.backend,
+            "model": self.model,
+            "candidate_hash": cand_hash,
+            "conversation_id": conv_id,
+            "n_turns": n_turns,
+            "created_at": datetime.now().isoformat(timespec="seconds"),
+        }
+
+    def _cache_entry_matches(self, paths: dict[str, Path]) -> bool:
+        """A build written (or migrated) with a build_meta.json must have been
+        made by this backend/model; anything else is treated as a miss. An
+        entry without meta predates the meta file but already sits under
+        this signature's directory, so it is accepted."""
+        if not paths["meta"].exists():
+            return True
+        try:
+            meta = json.loads(paths["meta"].read_text())
+        except Exception as e:  # noqa: BLE001
+            logger.warning("unreadable %s (%s) -- treating the entry as a miss", paths["meta"], e)
+            return False
+        if meta.get("backend") != self.backend or meta.get("model") != self.model:
+            logger.warning(
+                "cache entry %s was built by %s/%s, not %s/%s -- ignoring it",
+                paths["dir"], meta.get("backend"), meta.get("model"), self.backend, self.model,
+            )  # fmt: skip
+            return False
+        return True
 
     def _make_agent(self, candidate: dict[str, str]):
         ensure_repro_repo_importable()
@@ -399,7 +498,7 @@ class AMemGEPAAdapter:
             logger.error("[%s] agent construction failed: %s", conv_id, e)
             return None, None, False, str(e)
 
-        if paths["memories"].exists():
+        if paths["memories"].exists() and self._cache_entry_matches(paths):
             try:
                 with open(paths["memories"], "rb") as f:
                     cached_memories = pickle.load(f)
@@ -495,6 +594,7 @@ class AMemGEPAAdapter:
                 pickle.dump(agent.memory_system.memories, f)
             agent.memory_system.retriever.save(str(paths["retriever"]), str(paths["retriever_embeddings"]))
             paths["trace"].write_text(build_trace.to_json())
+            paths["meta"].write_text(json.dumps(self._build_meta(cand_hash, conv_id, len(turns)), indent=2))
             self._discard_partial(partial)
         except Exception as e:  # noqa: BLE001
             # A failed cache write must not fail the evaluation -- the
