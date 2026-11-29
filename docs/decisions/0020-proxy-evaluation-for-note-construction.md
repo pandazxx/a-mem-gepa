@@ -2,28 +2,71 @@
 
 ## Status
 
-**Proposed, implemented behind a flag** (2026-11-26; proposed 2026-11-22).
-Available as `--proxy evidence|competitors` on `just gepa-optimize-component
-note_construction` and `just gepa-test-eval ... --split val`
-(`AMemGEPAAdapter(proxy_mode=...)`). **Not yet accepted as a training
-default**: that needs the calibration experiment below, which is now
-cheaper than written -- stage 1's winner ([experiments/005](../experiments/005-gepa-stage1-note-construction-qwen3.5-9b.md),
-`prompts/note_construction.v1.txt`) differs from the paper's prompts in
-note construction only and already has a full-build validation score
-(0.3798 vs seed 0.3221), so the calibration is two proxy runs on
-validation against numbers already on disk:
+**Accepted (2026-11-29)** after the calibration below; proposed 2026-11-22,
+implemented 2026-11-26 behind `--proxy evidence|competitors` on
+`just gepa-optimize-component note_construction` and
+`just gepa-test-eval ... --split val`. **Recommended mode: `competitors`.**
+The proxy is a training-time surrogate only: a stage winner is still
+re-scored with full builds before it is committed, and the test split is
+never evaluated with it ([0018](0018-held-out-test-comparison.md)).
+Depends on [0019](0019-sequential-single-prompt-training.md)'s
+single-component stages; applies to the `note_construction` stage only.
 
-```
-just gepa-test-eval <stage-1 best_candidate> --split val --proxy evidence --yes
-just gepa-test-eval <stage-1 best_candidate> --split val --proxy competitors --yes
-```
+### Calibration (2026-11-29, `qwen3.5:9b`, validation split, all 464 questions of conv-42/conv-50)
 
-(~10 min and ~2 h respectively, no new builds.) Accept if both tiers rank
-the winner above the seed and the `competitors` tier's delta is within the
-paired-bootstrap interval of the full-build delta; record the gap either
-way in the experiment doc. Depends on
-[0019](0019-sequential-single-prompt-training.md)'s single-component
-stages: this applies to the `note_construction` stage only.
+Candidate = stage 1's winner (`prompts/note_construction.v1.txt` over the
+paper's other three prompts, [experiments/005](../experiments/005-gepa-stage1-note-construction-qwen3.5-9b.md)).
+Three `gepa-test-eval --split val` runs, identical except for how the
+candidate arm's memory is produced; the baseline arm is the same cached
+seed build in all three, re-answered each time. Paper-metric F1, paired
+bootstrap over questions.
+
+| category (n) | full build: delta [95% CI] | proxy `evidence` | proxy `competitors` |
+|---|---|---|---|
+| multi_hop (69) | +0.076 [-0.005, +0.159] | +0.033 [-0.009, +0.074] | +0.098 [+0.027, +0.175] |
+| temporal (72) | +0.010 [-0.051, +0.071] | +0.039 [-0.013, +0.095] | +0.047 [-0.021, +0.112] |
+| open_domain (18) | -0.097 [-0.267, +0.028] | +0.014 [-0.147, +0.156] | -0.118 [-0.284, +0.003] |
+| single_hop (198) | +0.059 [+0.014, +0.105] | +0.064 [+0.019, +0.110] | +0.083 [+0.040, +0.127] |
+| adversarial F1, trap reading (107) | +0.059 [-0.031, +0.147] | +0.002 [-0.075, +0.078] | +0.029 [-0.053, +0.110] |
+| adversarial, refusal rate | -0.037 [-0.131, +0.056] | +0.028 [-0.047, +0.103] | -0.037 [-0.122, +0.037] |
+| **overall (464)** | **+0.048 [+0.015, +0.081]** | **+0.039 [+0.011, +0.068]** | **+0.059 [+0.028, +0.091]** |
+
+Acceptance criteria from the original proposal, checked:
+
+- *Both tiers rank the winner above the seed* -- yes; both overall
+  intervals exclude zero, in the same direction as the full build.
+- *`competitors` tier's delta inside the full-build interval* -- yes,
+  +0.059 vs [+0.015, +0.081]. (`evidence` at +0.039 is inside too.)
+- Per category, `competitors` matches the full build's **sign in every
+  row**, including the two it is easy to get wrong: open_domain (-0.118
+  vs -0.097) and the adversarial refusal rate (-0.037 vs -0.037).
+  `evidence` flips both of those -- it sees only the evidence notes, so it
+  cannot see the candidate making distractors more retrievable, which is
+  exactly the effect behind trap-matching going up and open-domain going
+  down under the full build. That is the channel-(b) blind spot the
+  proposal predicted, and it is why `competitors` is the recommended mode.
+- `competitors` overestimates the overall gain by ~1.1 points (0.059 vs
+  0.048), inside the cross-run noise measured below. Expect the surrogate
+  to flatter a candidate slightly; the full-build re-score of each stage
+  winner is what corrects for it.
+
+**Baseline-vs-baseline drift, measured for free.** The baseline arm's
+memory was byte-identical in all three runs (cache hit on the same hash);
+only question answering was redone, at the pipeline's non-zero
+temperatures. Its overall F1 came out 0.2874 / 0.2773 / 0.2859, multi_hop
+0.184 / 0.183 / 0.203, open_domain 0.132 / 0.077 / 0.141 (n=18), refusal
+rate 0.748 / 0.748 / 0.766. So re-answering the same memory moves overall
+F1 by about a point and small categories by several -- the "noise floor"
+experiments/005 wanted quantified. Within one run the two arms share that
+sampling draw only loosely, which is why the paired interval is the thing
+to read, not the point estimates, and why deltas should not be compared
+*across* runs to better than ~1 point.
+
+**Caveat.** One candidate calibrates one point. A surrogate that is faithful
+for v1 can still be exploited by an optimizer that is scored on it for 50
+iterations (0020's "GEPA will optimize the surrogate"); the mandatory
+full-build re-score of the winner is the guard, and a second calibration
+point from the first proxy-trained stage should be added here.
 
 ## Context
 
