@@ -162,10 +162,15 @@ uv run python -c "import pickle,statistics; d=pickle.load(open('results/gepa-qwe
 
 ## Before/after prompt diff
 
-Candidate 13 is committed as `src/amem_gepa/prompts/{note_construction,
-evolution_decision,evolution_strengthen,evolution_update_neighbors}.v1.txt`
-(the two unchanged components are committed too, so v1 is a complete
-candidate). `diff src/amem_gepa/prompts/baseline_repro/X.txt src/amem_gepa/prompts/X.v1.txt`
+Candidate 13's two real rewrites are committed as
+`src/amem_gepa/prompts/evolution_decision.run004-cand13.txt` and
+`src/amem_gepa/prompts/evolution_strengthen.run004-cand13.txt`. (They were
+first committed as `*.v1.txt`, together with the two components that are
+byte-identical to the paper's; the `vN` names were then reserved for stage
+winners of the sequential method -- [005](005-gepa-stage1-note-construction-qwen3.5-9b.md),
+[006](006-gepa-stage2-evolution-decision-qwen3.5-9b.md) -- and the two
+identical files were dropped.)
+`diff src/amem_gepa/prompts/baseline_repro/X.txt src/amem_gepa/prompts/X.run004-cand13.txt`
 for the full text; the substance:
 
 **evolution_decision** (788 → 1,406 chars). The four-option menu is kept

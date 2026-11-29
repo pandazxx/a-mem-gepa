@@ -44,6 +44,17 @@ k-sweep config="configs/base.yaml":
 gepa-optimize config="configs/base.yaml" *args="":
     uv run python scripts/run_gepa_optimize.py --config {{config}} {{args}}
 
+# GEPA on ONE memory prompt, the other three frozen at the seed
+# (docs/decisions/0019). Run the stages in order, each seeded from the
+# previous stage's committed winner; without --yes this only prints the plan:
+#   just gepa-optimize-component note_construction --yes
+#   just gepa-optimize-component evolution_decision \
+#       --seed-file note_construction=src/amem_gepa/prompts/note_construction.v1.txt --yes
+# Config is fixed to configs/base.yaml so flags can follow the component;
+# pass `--config other.yaml` in the flags to override (the last --config wins).
+gepa-optimize-component component *args="":
+    uv run python scripts/run_gepa_optimize.py --config configs/base.yaml --component {{component}} {{args}}
+
 # Tiny GEPA sanity run on truncated conversations (gepa_smoke config
 # section) -- validates the whole loop before committing days to a real
 # run. Numbers are meaningless; plumbing only. Still needs --yes to start:
@@ -72,7 +83,9 @@ migrate-gepa-cache backend model *args="":
 #   just gepa-test-eval results/gepa-qwen35-9b-v1/best_candidate --yes
 # Config is fixed to configs/base.yaml here (unlike the other recipes) so that
 # flags can follow the candidate directly; pass `--config other.yaml` in the
-# flags to override (the last --config wins).
+# flags to override (the last --config wins). For a stage gate (docs/decisions/
+# 0019) compare against the PREVIOUS stage's winner instead of the paper:
+#   just gepa-test-eval results/<stage2>/best_candidate --baseline-dir results/<stage1>/best_candidate --yes
 gepa-test-eval candidate *args="":
     uv run python scripts/run_gepa_test_eval.py --config configs/base.yaml --candidate {{candidate}} {{args}}
 
