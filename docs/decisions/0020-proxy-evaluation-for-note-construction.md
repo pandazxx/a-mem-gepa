@@ -12,7 +12,25 @@ never evaluated with it ([0018](0018-held-out-test-comparison.md)).
 Depends on [0019](0019-sequential-single-prompt-training.md)'s
 single-component stages; applies to the `note_construction` stage only.
 
-### Calibration (2026-11-29, `qwen3.5:9b`, validation split, all 464 questions of conv-42/conv-50)
+### Second calibration point (2026-11-30): a proxy-*selected* winner did not hold up
+
+The first proxy-trained stage ([experiments/008](../experiments/008-gepa-stage3-note-construction-proxy-qwen3.5-9b.md),
+`note_construction` seeded from v1, `competitors` tier, 3.6 h) reported a
+winner at 0.3782 against a seed re-scored at 0.3309 on the 138-question
+subset. Under full builds on all 464 validation questions the same winner
+was **-1.2 [-4.4, +1.9]** against v1, a null. Two caveats keep this from
+being a verdict on the proxy: the in-run +4.7 carries the winner's-curse
+bias of a max over six noisy draws (the seed itself, v1, had scored 0.3798
+when *it* was the selected max in stage 1), and the two measurements use
+different question sets and objectives. What stands: the surrogate's
+ranking signal was not strong enough, in this run, to beat answer noise,
+and the full-build re-score this ADR mandates is what caught it. Status
+stays Accepted for *exploration*; the re-score requirement is not optional,
+and the noise fixes proposed in 008 (deterministic QA during training,
+larger minibatch, fresh re-evaluation of the top candidates at run end)
+are prerequisites for trusting any surrogate-selected winner.
+
+### First calibration (2026-11-29, `qwen3.5:9b`, validation split, all 464 questions of conv-42/conv-50)
 
 Candidate = stage 1's winner (`prompts/note_construction.v1.txt` over the
 paper's other three prompts, [experiments/005](../experiments/005-gepa-stage1-note-construction-qwen3.5-9b.md)).
