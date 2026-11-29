@@ -82,7 +82,7 @@ Adversarial, refusal reading: baseline 0.6822, candidate 0.7290, delta
 +0.0467 [-0.0467, +0.1308].
 
 Under the training objective (refusal rate in place of adversarial F1,
-weighted by n): baseline **0.4254**, candidate **0.4251** — identical.
+weighted by n): baseline **0.4254**, candidate **0.4252** — identical.
 Under the paper's metrics the winner is 1.2 points *worse* overall, interval
 including zero; the only positive row is open-domain on 18 questions.
 
