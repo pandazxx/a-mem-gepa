@@ -115,9 +115,6 @@ from `run_log.json`, to see whether the five accepts were steps or noise.
 
 ## Before/after prompt diff
 
-**TODO:** diff `results/gepa_note_construction_20261129_063643/best_candidate/note_construction.txt`
-against `prompts/note_construction.v1.txt` and commit the winner as
-`prompts/note_construction.run008-proxy.txt`.
 
 ## Cost
 

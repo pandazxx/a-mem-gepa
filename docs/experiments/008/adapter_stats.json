@@ -1,0 +1,14 @@
+{
+  "builds_performed": 0,
+  "build_cache_hits": 12,
+  "builds_resumed": 0,
+  "llm_calls": 7718,
+  "questions_answered": 1218,
+  "metric_calls": 880,
+  "evaluations": 32,
+  "build_seconds": 0.0,
+  "qa_seconds": 5675.13332813431,
+  "proxy_evaluations": 44,
+  "proxy_renotes": 5282,
+  "elapsed_seconds": 13032.132684046985
+}
