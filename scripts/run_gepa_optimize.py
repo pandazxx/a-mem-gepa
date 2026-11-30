@@ -315,7 +315,15 @@ def main(
     # seed it grew from. Resuming under a different --component would freeze
     # the wrong three prompts and zero-score the pool's own candidates.
     stage_path = run_dir / "stage.json"
-    stage_info = {"component": component, "seed_hash": candidate_hash(seed_candidate), "proxy_mode": proxy_mode}
+    # qa_temperature is part of the run's identity: GEPA's state carries
+    # scores produced at one temperature, and resuming under another would
+    # mix two scales (docs/decisions/0022).
+    stage_info = {
+        "component": component,
+        "seed_hash": candidate_hash(seed_candidate),
+        "proxy_mode": proxy_mode,
+        "qa_temperature": qa_temp,
+    }
     if stage_path.exists():
         prior = json.loads(stage_path.read_text())
         if prior != stage_info:

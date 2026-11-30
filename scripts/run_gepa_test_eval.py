@@ -116,6 +116,7 @@ def main(
     label = run_label or (
         f"test_eval_{Path(candidate).parent.name + '_' if candidate else ''}{vs}{split}"
         + (f"_proxy_{proxy_mode}" if proxy_mode != "none" else "")
+        + (f"_qa{qa_temperature:g}" if qa_temperature is not None else "")
     )
     run_dir = Path("results") / label
     arms = 2 if cand is not None else 1
