@@ -197,6 +197,12 @@ class RecordingLLM:
     def __init__(self, inner, candidate: dict[str, str]):
         self._inner = inner
         self.records: list[LLMCallRecord] = []
+        # docs/decisions/0022: when set, every call through this wrapper uses
+        # this temperature instead of the one the vendored code asked for.
+        # The adapter sets it only AFTER a memory is built/loaded, so builds
+        # (cached, shared with the test comparison) keep the paper's
+        # temperatures and only the per-run question answering is affected.
+        self.temperature_override: float | None = None
         prefixes = {component: _static_prefix(text) for component, text in candidate.items()}
         prefixes.update(_FROZEN_PREFIXES)
         # Empty prefixes (template starts with a placeholder) can't be matched.
@@ -213,6 +219,8 @@ class RecordingLLM:
         return "other"
 
     def get_completion(self, prompt: str, temperature: float = 0.7) -> str:
+        if self.temperature_override is not None:
+            temperature = self.temperature_override
         response = self._inner.get_completion(prompt, temperature=temperature)
         self.records.append(
             LLMCallRecord(

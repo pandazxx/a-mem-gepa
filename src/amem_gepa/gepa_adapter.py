@@ -236,6 +236,7 @@ class AMemGEPAAdapter:
         seed_candidate: Mapping[str, str] | None = None,
         proxy_mode: str = "none",
         proxy_competitors_k: int = 10,
+        qa_temperature: float | None = None,
     ):
         if adversarial_scoring not in ("refusal", "paper"):
             raise ValueError(f"adversarial_scoring must be 'refusal' or 'paper', got {adversarial_scoring!r}")
@@ -244,6 +245,14 @@ class AMemGEPAAdapter:
         self.seed_candidate = dict(seed_candidate) if seed_candidate else None
         self.proxy_mode = proxy_mode
         self.proxy_competitors_k = proxy_competitors_k
+        # docs/decisions/0022: temperature for the QA-time calls (keyword
+        # query + answer) of every rollout this adapter scores. None = the
+        # paper's temperatures (0.7; temperature_c5 for adversarial), which
+        # the held-out test comparison must keep. Training/validation scoring
+        # uses 0.0 by default (configs/base.yaml) so the signal GEPA selects
+        # on is not dominated by answer sampling noise. Builds are never
+        # affected: the override is applied after build/load (see _agent_for).
+        self.qa_temperature = qa_temperature
         if proxy_mode != "none":
             # docs/decisions/0020: the surrogate re-notes on a memory built
             # with the SEED prompts, so it needs the seed, and it is only a
@@ -896,9 +905,22 @@ class AMemGEPAAdapter:
         self, candidate: dict[str, str], cand_hash: str, conv_id: str, turns: list, questions: list
     ) -> tuple:
         if self._proxy_applies(candidate):
-            return self._proxy_agent(candidate, cand_hash, conv_id, turns, questions)
-        agent, trace, cache_hit, error = self._build_or_load(candidate, cand_hash, conv_id, turns)
-        return agent, trace, cache_hit, error, 0
+            out = self._proxy_agent(candidate, cand_hash, conv_id, turns, questions)
+        else:
+            agent, trace, cache_hit, error = self._build_or_load(candidate, cand_hash, conv_id, turns)
+            out = (agent, trace, cache_hit, error, 0)
+        self._apply_qa_temperature(out[0])
+        return out
+
+    def _apply_qa_temperature(self, agent) -> None:
+        """Switch both recording wrappers to the QA temperature. Called once
+        the memory is final (built, loaded, or proxy-re-noted), so no build
+        call ever sees the override and cached builds stay paper-faithful."""
+        if agent is None or self.qa_temperature is None:
+            return
+        for llm in (agent.memory_system.llm_controller.llm, agent.retriever_llm.llm):
+            if hasattr(llm, "temperature_override"):
+                llm.temperature_override = self.qa_temperature
 
     def _proxy_agent(
         self, candidate: dict[str, str], cand_hash: str, conv_id: str, turns: list, questions: list

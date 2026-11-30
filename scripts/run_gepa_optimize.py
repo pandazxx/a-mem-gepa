@@ -81,6 +81,29 @@ def main(
         "surrogate: re-score the winner with a full build (`just gepa-test-eval <best> --split val`) "
         "before committing it. Default: gepa_single_component.proxy_mode (none).",
     ),
+    qa_temperature: float = typer.Option(
+        None,
+        "--qa-temperature",
+        help="Temperature for QA-time calls (keyword query + answer) in every training/validation rollout "
+        "(docs/decisions/0022). Default: gepa.qa_temperature (0.0 = deterministic answering, so GEPA "
+        "selects on memory quality rather than answer-sampling noise). Builds are never affected. "
+        "Pass -1 to use the paper's temperatures.",
+    ),
+    minibatch: int = typer.Option(
+        None, "--minibatch", help="Override reflection_minibatch_size (groups = builds per iteration)."
+    ),
+    acceptance: str = typer.Option(
+        None,
+        "--acceptance",
+        help="'all' (default for --component stages, docs/decisions/0022): a child must beat its parent on "
+        "EVERY minibatch group; 'sum': gepa's default, sum of scores.",
+    ),
+    rescore_top_k: int = typer.Option(
+        None,
+        "--rescore-top-k",
+        help="After the run, re-evaluate the seed and the top-k candidates fresh on validation and report "
+        "those next to GEPA's (docs/decisions/0022, winner's curse). Default: gepa.rescore_top_k (3); 0 disables.",
+    ),
 ):
     load_dotenv()
 
@@ -96,9 +119,12 @@ def main(
         COMPONENT_ORDER,
         FixedComponentSelector,
         changed_components,
+        format_rescore,
         frozen_components,
         load_seed_candidate,
+        make_acceptance,
         parse_seed_override,
+        rescore_candidates,
     )
     from amem_gepa.reflection_lm import ReflectionSettings, build_reflection_lm, reflection_stats
     from amem_gepa.repro_injection import (
@@ -122,6 +148,13 @@ def main(
         gepa_cfg.update(cfg.get("gepa_smoke", {}))
     if max_metric_calls is not None:
         gepa_cfg["max_metric_calls"] = max_metric_calls
+    if minibatch is not None:
+        gepa_cfg["reflection_minibatch_size"] = minibatch
+    if qa_temperature is not None:
+        gepa_cfg["qa_temperature"] = None if qa_temperature < 0 else qa_temperature
+    qa_temp = gepa_cfg.get("qa_temperature", None)
+    acceptance_name = acceptance or gepa_cfg.get("acceptance", "all" if component else "sum")
+    top_k = rescore_top_k if rescore_top_k is not None else int(gepa_cfg.get("rescore_top_k", 3))
     proxy_mode = proxy or gepa_cfg.get("proxy_mode", "none") or "none"
     if proxy_mode != "none":
         if proxy_mode not in ("evidence", "competitors"):
@@ -249,6 +282,12 @@ def main(
     typer.echo(f"  trainset:             {len(trainset)} groups over {len(train_convs)} conversations")
     typer.echo(f"  valset:               {len(valset)} questions over {len(val_convs)} conversations")
     typer.echo(f"  reflection minibatch: {minibatch} groups (= up to {minibatch} memory builds/iteration)")
+    typer.echo(f"  acceptance:           {acceptance_name} ({'child must beat parent on every group' if acceptance_name == 'all' else 'sum of group scores'})")
+    typer.echo(
+        "  QA temperature:       "
+        + (f"{qa_temp} for training/validation rollouts (docs/decisions/0022; builds unaffected)" if qa_temp is not None else "paper's (0.7 / temperature_c5)")
+    )
+    typer.echo(f"  run-end re-score:     seed + top-{top_k} candidates, fresh on validation" if top_k else "  run-end re-score:     off")
     typer.echo(f"  max_metric_calls:     {gepa_cfg['max_metric_calls']}")
     typer.echo(
         f"  budget arithmetic:    each full val eval costs {len(valset)} metric calls "
@@ -333,6 +372,7 @@ def main(
         seed_candidate=seed_candidate,
         proxy_mode=proxy_mode,
         proxy_competitors_k=gepa_cfg.get("proxy_competitors_k", 10),
+        qa_temperature=qa_temp,
     )
     coach = build_reflection_lm(reflection)
 
@@ -357,6 +397,9 @@ def main(
         # One component per stage (docs/decisions/0019) or GEPA's default
         # round-robin over all four.
         module_selector=FixedComponentSelector(component) if component else "round_robin",
+        # docs/decisions/0022: 'all' = a child must beat its parent on every
+        # minibatch group; gepa's default 'sum' let one lucky group carry it.
+        acceptance_criterion=make_acceptance(acceptance_name),
         run_dir=str(run_dir),
         display_progress_bar=True,
         raise_on_exception=False,
@@ -366,6 +409,28 @@ def main(
     best_dir.mkdir(parents=True, exist_ok=True)
     for name, text in result.best_candidate.items():
         (best_dir / f"{name}.txt").write_text(text)
+
+    # docs/decisions/0022: GEPA's best score is a max over noisy draws. Give the
+    # seed and the top candidates one fresh, unbiased evaluation each and
+    # report those side by side; the fresh seed is the fair baseline.
+    rescore_rows: list[dict] = []
+    if top_k:
+        typer.echo(f"\nRun-end re-score: seed + top-{top_k} candidates on the {len(valset)}-question validation set ...")
+        rescore_rows = rescore_candidates(
+            adapter, list(result.candidates), list(result.val_aggregate_scores), valset, top_k=top_k
+        )
+        (run_dir / "rescore.json").write_text(json.dumps(rescore_rows, indent=2))
+        typer.echo(format_rescore(rescore_rows))
+        best_fresh = rescore_rows[0]
+        if best_fresh["idx"] != result.best_idx:
+            typer.echo(
+                f"NOTE: fresh re-score ranks candidate {best_fresh['idx']} first, not GEPA's best "
+                f"({result.best_idx}). best_candidate/ is GEPA's; best_fresh_candidate/ is the fresh winner."
+            )
+        fresh_dir = run_dir / "best_fresh_candidate"
+        fresh_dir.mkdir(parents=True, exist_ok=True)
+        for name, text in result.candidates[best_fresh["idx"]].items():
+            (fresh_dir / f"{name}.txt").write_text(text)
 
     best_changed = changed_components(result.best_candidate, seed_candidate)
     frozen_intact = all(result.best_candidate.get(n) == t for n, t in frozen.items())
@@ -379,6 +444,10 @@ def main(
         "resumed": resuming,
         "component": component,
         "proxy_mode": proxy_mode,
+        "qa_temperature": qa_temp,
+        "acceptance": acceptance_name,
+        "reflection_minibatch_size": minibatch,
+        "rescore": rescore_rows,
         "frozen_components": sorted(frozen),
         "frozen_intact": frozen_intact,
         "seed_candidate_dir": str(seed_dir),

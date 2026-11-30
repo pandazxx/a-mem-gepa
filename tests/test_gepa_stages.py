@@ -3,17 +3,23 @@ fixed component selector, the frozen-component guard, seed assembly, and an
 end-to-end check against the installed gepa package that a run with the
 selector never changes the frozen components."""
 
+import types
+
 import pytest
 from gepa.core.adapter import EvaluationBatch
 
 from amem_gepa.gepa_stages import (
     COMPONENT_ORDER,
+    AllElementsImproveAcceptance,
     FixedComponentSelector,
     changed_components,
+    format_rescore,
     frozen_components,
     frozen_violations,
     load_seed_candidate,
+    make_acceptance,
     parse_seed_override,
+    rescore_candidates,
 )
 from amem_gepa.repro_injection import COMPONENTS
 
@@ -183,3 +189,50 @@ def test_gepa_default_round_robin_does_rotate_components(tmp_path):
         seed=0,
     )
     assert len({tuple(p) for p in proposals}) > 1
+
+
+# ---------------------------------------------------------------------------
+# docs/decisions/0022: acceptance on every group; fresh run-end re-score
+# ---------------------------------------------------------------------------
+
+
+def _proposal(before, after):
+    return types.SimpleNamespace(subsample_scores_before=before, subsample_scores_after=after)
+
+
+def test_all_elements_acceptance_requires_every_group_to_improve():
+    acc = AllElementsImproveAcceptance()
+    assert acc.should_accept(_proposal([0.4, 0.3], [0.5, 0.35]), None)
+    # Sum improves (+0.2 - 0.1) but one group regressed: gepa's default would accept, this must not.
+    assert not acc.should_accept(_proposal([0.4, 0.3], [0.6, 0.2]), None)
+    assert not acc.should_accept(_proposal([0.4, 0.3], [0.4, 0.3]), None)
+    assert not acc.should_accept(_proposal([], []), None)
+
+
+def test_make_acceptance_maps_names():
+    assert make_acceptance("sum") == "strict_improvement"
+    assert isinstance(make_acceptance("all"), AllElementsImproveAcceptance)
+    with pytest.raises(ValueError):
+        make_acceptance("lucky")
+
+
+def test_rescore_reevaluates_seed_and_top_k_and_ranks_by_fresh_score():
+    calls = []
+
+    class _Adapter:
+        def evaluate(self, batch, candidate, capture_traces=False):
+            calls.append(candidate["id"])
+            # fresh scores: the seed is actually best; GEPA's "winner" (idx 2) was lucky
+            fresh = {"seed": 0.40, "c1": 0.30, "c2": 0.35, "c3": 0.10}[candidate["id"]]
+            return types.SimpleNamespace(scores=[fresh] * len(batch))
+
+    candidates = [{"id": "seed"}, {"id": "c1"}, {"id": "c2"}, {"id": "c3"}]
+    gepa_scores = [0.33, 0.36, 0.38, 0.20]  # GEPA's maxima over noisy draws
+    rows = rescore_candidates(_Adapter(), candidates, gepa_scores, valset=[1, 2, 3], top_k=2)
+
+    assert calls == ["seed", "c2", "c1"], "seed always, then top-k by GEPA score"
+    assert [r["idx"] for r in rows] == [0, 2, 1], "ranked by fresh score"
+    assert rows[0]["delta_vs_fresh_seed"] == 0.0
+    assert rows[1]["delta_vs_fresh_seed"] == pytest.approx(-0.05)
+    table = format_rescore(rows)
+    assert "| 0 (seed) | 0.3300 | 0.4000 | +0.0000 |" in table

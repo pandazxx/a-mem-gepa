@@ -460,6 +460,21 @@ the training loop only; a stage winner is always re-scored with a real
 build before it is kept. It is available behind `--proxy` and awaits the
 calibration run described in the ADR.
 
+### 7.2 Why the scores were noisy, and what changed (ADR 0022)
+
+Answering a question involves two sampled LLM calls, so the same memory
+asked the same questions twice gives two different scores, about a point
+apart overall and several points in small categories. GEPA selects on
+those scores, so it was partly selecting on luck: a child could be
+accepted because one of its two minibatch groups drew well, and the
+"best" score GEPA reports is the biggest of several noisy draws, which
+overstates it. Experiment 008 made this concrete: the same memory scored
+0.380 as a selected winner and 0.331 as a fresh seed. ADR 0022 makes
+training-time answering deterministic (the test comparison keeps the
+paper's settings), requires a child to beat its parent on every minibatch
+group, and re-scores the seed and the top candidates once more, fresh, at
+the end of every run so the headline number is an unbiased draw.
+
 ## 8. The two pipelines, and whether the gap is just a translation problem
 
 The project has a second, older pipeline that predates the discovery of
