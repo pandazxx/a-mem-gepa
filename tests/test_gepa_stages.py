@@ -12,6 +12,7 @@ from amem_gepa.gepa_stages import (
     COMPONENT_ORDER,
     AllElementsImproveAcceptance,
     FixedComponentSelector,
+    MaxIterationsStopper,
     changed_components,
     format_rescore,
     frozen_components,
@@ -20,6 +21,7 @@ from amem_gepa.gepa_stages import (
     make_acceptance,
     parse_seed_override,
     rescore_candidates,
+    worst_case_builds,
 )
 from amem_gepa.repro_injection import COMPONENTS
 
@@ -236,3 +238,17 @@ def test_rescore_reevaluates_seed_and_top_k_and_ranks_by_fresh_score():
     assert rows[1]["delta_vs_fresh_seed"] == pytest.approx(-0.05)
     table = format_rescore(rows)
     assert "| 0 (seed) | 0.3300 | 0.4000 | +0.0000 |" in table
+
+
+def test_max_iterations_stopper_reads_state_i():
+    stop = MaxIterationsStopper(5)
+    assert not stop(types.SimpleNamespace(i=4))
+    assert stop(types.SimpleNamespace(i=5))
+    assert stop(types.SimpleNamespace(i=9))
+
+
+def test_worst_case_builds_is_every_metric_call_after_the_seed_val():
+    # 800 calls, 138-question valset: 662 minibatch elements = 662 child builds
+    assert worst_case_builds(800, 138, 2) == 662
+    assert worst_case_builds(800, 138, 4) == 662  # minibatch size changes iterations, not builds
+    assert worst_case_builds(100, 138, 2) == 0

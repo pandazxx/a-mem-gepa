@@ -204,3 +204,33 @@ def format_rescore(rows: list[dict]) -> str:
             f"| {r['idx']}{tag} | {r['gepa_score']:.4f} | {r['fresh_score']:.4f} | {r['delta_vs_fresh_seed']:+.4f} |"
         )
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# Wall-clock / iteration caps for build-bound stages (docs/decisions/0022,
+# addendum). GEPA's budget is metric calls; for a full-build stage the real
+# cost is builds per iteration, and a strict acceptance rule means the
+# metric-call budget is spent almost entirely on minibatch iterations, each
+# of which builds `minibatch` conversations. 800 calls with nothing accepted
+# is ~330 iterations x 2 builds x ~1 h.
+# ---------------------------------------------------------------------------
+
+
+class MaxIterationsStopper:
+    """gepa StopperProtocol: stop once GEPA has run `max_iterations`
+    iterations (state.i counts them, resumes included)."""
+
+    def __init__(self, max_iterations: int):
+        self.max_iterations = int(max_iterations)
+
+    def __call__(self, gepa_state) -> bool:
+        return int(getattr(gepa_state, "i", 0)) >= self.max_iterations
+
+
+def worst_case_builds(max_metric_calls: int, valset_size: int, minibatch: int) -> int:
+    """Builds a stage can cost if NO candidate is ever accepted: every metric
+    call after the seed's validation pass is a minibatch element, and each
+    element is one (child) build. Parent-side builds are cache hits after
+    the first iteration, so this is the child-side count."""
+    remaining = max(0, int(max_metric_calls) - int(valset_size))
+    return remaining  # one build per minibatch element

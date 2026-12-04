@@ -78,6 +78,29 @@ Three changes, all in how rollouts are scored, none in what is built:
   (~10 min per candidate on the 138-question subset at ~5 s/question, less
   with the proxy).
 
+### Addendum (2026-12-04): the metric-call budget is the wrong unit for build-bound stages
+
+The first stage run under this ADR (evolution_decision, full builds,
+`--minibatch 4`, `acceptance: all`) ran for days. Cause, not a slowdown: a
+stricter acceptance rule means fewer accepted candidates, so fewer of the
+800 metric calls go to (cheap, cached) validation passes and nearly all go
+to minibatch iterations -- and in a full-build stage every minibatch
+element is a fresh child build (~1 h on the local 9B model). 800 calls
+with nothing accepted is ~660 child builds; minibatch 4 just means 4 of
+them per iteration. The proxy stage (008) never saw this because its
+"builds" were minutes.
+
+Decision: `--max-hours` (gepa `TimeoutStopCondition`) and
+`--max-iterations` (`MaxIterationsStopper`) on `run_gepa_optimize`, both
+graceful (the run-end re-score and summary still happen); the run plan
+prints the worst-case build count for full-build stages and warns when no
+cap is set. Recommendation for full-build stages: keep `--minibatch 2`
+(the earlier suggestion of 4 for the evolution stage was wrong -- 4 is for
+proxy stages) and set `--max-hours` to the time you are actually willing
+to spend; a run that hits the cap is a complete run, resumable later with
+the same label and a higher cap. The metric-call budget remains the
+safety ceiling, not the plan.
+
 ## Consequences
 
 - Validation numbers from runs before and after this ADR are not

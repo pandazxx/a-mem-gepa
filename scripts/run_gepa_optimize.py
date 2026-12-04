@@ -98,6 +98,16 @@ def main(
         help="'all' (default for --component stages, docs/decisions/0022): a child must beat its parent on "
         "EVERY minibatch group; 'sum': gepa's default, sum of scores.",
     ),
+    max_hours: float = typer.Option(
+        None,
+        "--max-hours",
+        help="Stop (gracefully, at an iteration boundary) after this much wall-clock, whichever of this "
+        "and max_metric_calls comes first. The metric-call budget is the wrong unit for full-build "
+        "stages: with a strict acceptance rule nearly every call is a child build (~1 h each).",
+    ),
+    max_iterations: int = typer.Option(
+        None, "--max-iterations", help="Stop after this many GEPA iterations (resumes count from the saved state)."
+    ),
     rescore_top_k: int = typer.Option(
         None,
         "--rescore-top-k",
@@ -118,6 +128,7 @@ def main(
     from amem_gepa.gepa_stages import (
         COMPONENT_ORDER,
         FixedComponentSelector,
+        MaxIterationsStopper,
         changed_components,
         format_rescore,
         frozen_components,
@@ -125,6 +136,7 @@ def main(
         make_acceptance,
         parse_seed_override,
         rescore_candidates,
+        worst_case_builds,
     )
     from amem_gepa.reflection_lm import ReflectionSettings, build_reflection_lm, reflection_stats
     from amem_gepa.repro_injection import (
@@ -293,6 +305,17 @@ def main(
         f"  budget arithmetic:    each full val eval costs {len(valset)} metric calls "
         f"(+{len(val_convs)} builds, cached per candidate); each minibatch costs {minibatch}."
     )
+    if proxy_mode == "none":
+        worst = worst_case_builds(gepa_cfg["max_metric_calls"], len(valset), minibatch)
+        typer.echo(
+            f"  WORST CASE:           if nothing is accepted, the budget buys ~{worst // minibatch} iterations "
+            f"= ~{worst} child builds (~{worst} h at ~1 h/build on a local 9B model). Cap with --max-hours "
+            f"/ --max-iterations{'' if (max_hours or max_iterations) else ' -- neither is set'}."
+        )
+    if max_hours:
+        typer.echo(f"  wall-clock cap:       {max_hours} h (graceful stop at the next iteration boundary)")
+    if max_iterations:
+        typer.echo(f"  iteration cap:        {max_iterations} iterations")
     typer.echo(f"  adversarial scoring:  {gepa_cfg.get('adversarial_scoring', 'refusal')} (docs/decisions/0015)")
     resuming = (run_dir / "gepa_state.bin").exists()
     resume_note = "  (RESUMING -- gepa_state.bin found)" if resuming else ""
@@ -391,6 +414,14 @@ def main(
     for name, text in seed_candidate.items():
         (seed_out / f"{name}.txt").write_text(text)
 
+    stoppers = []
+    if max_hours:
+        from gepa.utils.stop_condition import TimeoutStopCondition
+
+        stoppers.append(TimeoutStopCondition(timeout_seconds=max_hours * 3600))
+    if max_iterations:
+        stoppers.append(MaxIterationsStopper(max_iterations))
+
     result = gepa.optimize(
         seed_candidate=seed_candidate,
         trainset=trainset,
@@ -408,6 +439,10 @@ def main(
         # docs/decisions/0022: 'all' = a child must beat its parent on every
         # minibatch group; gepa's default 'sum' let one lucky group carry it.
         acceptance_criterion=make_acceptance(acceptance_name),
+        # Wall-clock / iteration caps (docs/decisions/0022 addendum); gepa
+        # also adds its own FileStopper (results/<label>/gepa.stop) and the
+        # metric-call stopper, any of which ends the run.
+        stop_callbacks=stoppers or None,
         run_dir=str(run_dir),
         display_progress_bar=True,
         raise_on_exception=False,
@@ -455,6 +490,8 @@ def main(
         "qa_temperature": qa_temp,
         "acceptance": acceptance_name,
         "reflection_minibatch_size": minibatch,
+        "max_hours": max_hours,
+        "max_iterations": max_iterations,
         "rescore": rescore_rows,
         "frozen_components": sorted(frozen),
         "frozen_intact": frozen_intact,
