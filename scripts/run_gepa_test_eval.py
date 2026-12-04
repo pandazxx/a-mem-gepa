@@ -50,6 +50,12 @@ def main(
         "baseline in note_construction only. Refused on the test split -- this is the calibration / "
         "surrogate path, never a reported number.",
     ),
+    qa_temperature: float = typer.Option(
+        None,
+        "--qa-temperature",
+        help="Override QA-time temperature for BOTH arms (docs/decisions/0022), e.g. 0.0 for a low-noise "
+        "validation comparison. Refused on the test split, which keeps the paper's temperatures.",
+    ),
 ):
     load_dotenv()
 
@@ -87,6 +93,9 @@ def main(
             typer.echo("Candidate is byte-identical to the baseline -- nothing to compare.")
             raise typer.Exit(code=1)
 
+    if qa_temperature is not None and split == "test":
+        typer.echo("ERROR: --qa-temperature is for validation/train comparisons; the test split keeps the paper's temperatures (docs/decisions/0018, 0022).")
+        raise typer.Exit(code=1)
     proxy_mode = proxy or "none"
     if proxy_mode != "none":
         from amem_gepa.gepa_stages import changed_components
@@ -107,6 +116,7 @@ def main(
     label = run_label or (
         f"test_eval_{Path(candidate).parent.name + '_' if candidate else ''}{vs}{split}"
         + (f"_proxy_{proxy_mode}" if proxy_mode != "none" else "")
+        + (f"_qa{qa_temperature:g}" if qa_temperature is not None else "")
     )
     run_dir = Path("results") / label
     arms = 2 if cand is not None else 1
@@ -119,6 +129,8 @@ def main(
     if baseline_dir:
         typer.echo("                   NOTE: baseline arm is NOT the paper's prompts -- the delta is stage-over-stage")
     typer.echo(f"  retrieve_k:      {k} (same for both arms)")
+    qa_temp_note = "paper's (0.7 / temperature_c5)" if qa_temperature is None else str(qa_temperature)
+    typer.echo(f"  QA temperature:  {qa_temp_note} (both arms)")
     if backend == "ollama":
         typer.echo(f"  task thinking:   {'ON' if task_think else 'off'} (paper_repro.thinking, same for both arms)")
     if proxy_mode != "none":
@@ -159,6 +171,7 @@ def main(
         checkpoint_every_turns=gepa_cfg.get("build_checkpoint_every_turns", 20),
         log_every=gepa_cfg.get("progress_log_every", 10),
         stats_path=run_dir / "adapter_stats.json",
+        qa_temperature=qa_temperature,
         task_think=task_think,
         **(
             {
@@ -181,7 +194,7 @@ def main(
         meta={"config": config, "backend": backend, "model": model, "retrieve_k": k, "split": split,
               "task_thinking": task_think,
               "candidate_dir": candidate, "baseline_dir": baseline_source,
-              "proxy_mode": proxy_mode},
+              "proxy_mode": proxy_mode, "qa_temperature": qa_temperature},
     )
     typer.echo("\n" + (run_dir / "summary.md").read_text())
     typer.echo(json.dumps(report["adapter_stats"], indent=2))

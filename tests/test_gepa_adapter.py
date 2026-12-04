@@ -133,9 +133,14 @@ class _FakeAgent:
 
 class _AnswerFromTable(_EchoLLM):
     """The QA-answer call returns the canned answer for the question
-    embedded in the prompt; everything else gets the echo default."""
+    embedded in the prompt; everything else gets the echo default. Records
+    (prompt head, temperature) so tests can check what temperature each
+    kind of call actually received."""
+
+    seen: ClassVar[list] = []
 
     def get_completion(self, prompt, temperature=0.7):
+        _AnswerFromTable.seen.append((prompt[:20], temperature))
         if prompt.startswith("Based on the context:"):
             for question, prediction in _FakeAgent.answers.items():
                 if question in prompt:
@@ -151,6 +156,7 @@ def fake_repro(monkeypatch, tmp_path):
     _FakeAgent.context_mode = "all"
     _FakeAgent.fail_build = False
     _FakeAgent.fail_after_turns = None
+    _AnswerFromTable.seen = []
 
     fake_tar = types.ModuleType("test_advanced_robust")
     fake_tar.RobustAdvancedMemAgent = _FakeAgent
@@ -673,3 +679,27 @@ def test_legacy_cache_layout_is_detected_and_migrated(fake_repro, tmp_path, capl
     # Second run is a no-op and never overwrites.
     (cache / h).mkdir()
     assert migrate_legacy_cache(cache, "ollama", "qwen3.5:9b") == []
+
+
+def test_qa_temperature_applies_to_answering_but_never_to_building(fake_repro):
+    """docs/decisions/0022: the override is set after the memory is final, so
+    note-construction/evolution calls keep the paper's temperature while the
+    QA-time calls use the configured one."""
+    adapter = fake_repro(qa_temperature=0.0)
+    adapter.evaluate([_group()], CANDIDATE)
+    build_temps = {t for head, t in _AnswerFromTable.seen if head.startswith("NOTECON")}
+    qa_temps = {t for head, t in _AnswerFromTable.seen if head.startswith("Based on the")}
+    assert build_temps == {0.7}, "build calls must keep the vendored temperature"
+    assert qa_temps == {0.0}, "QA calls must use the override"
+
+    # Cached reload of the same build still answers at the override.
+    _AnswerFromTable.seen = []
+    again = fake_repro(qa_temperature=0.0)
+    again.evaluate([_group()], CANDIDATE)
+    assert {t for head, t in _AnswerFromTable.seen if head.startswith("Based on the")} == {0.0}
+
+
+def test_qa_temperature_none_leaves_the_papers_temperatures(fake_repro):
+    adapter = fake_repro()
+    adapter.evaluate([_group()], CANDIDATE)
+    assert {t for head, t in _AnswerFromTable.seen if head.startswith("Based on the")} == {0.7}

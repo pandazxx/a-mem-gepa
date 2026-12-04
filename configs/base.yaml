@@ -31,6 +31,19 @@ gepa:
   max_metric_calls: 2000
   # One minibatch element = one LoCoMoQuestionGroup = one memory build.
   reflection_minibatch_size: 2
+  # docs/decisions/0022 -- training-signal noise control.
+  # QA-time temperature (keyword query + answer) for every training and
+  # validation rollout. The paper answers at 0.7 (temperature_c5 for
+  # adversarial) and the held-out TEST comparison keeps that; here 0.0 makes
+  # the per-question signal GEPA selects on nearly deterministic, so a child
+  # is accepted for building better memory rather than for a lucky answer
+  # draw. Memory builds are never affected (cached, shared with test-eval).
+  # Set to null for the paper's temperatures.
+  qa_temperature: 0.0
+  # After the run: re-evaluate the seed and the top-k candidates once more,
+  # fresh, and report next to GEPA's scores (GEPA's best is a max over noisy
+  # draws -- experiments/008). 0 disables.
+  rescore_top_k: 3
   train_questions_per_category: 3
   val_questions_per_category_per_conversation: 15
   val_subset_manifest: configs/gepa_val_subset.json
@@ -100,6 +113,11 @@ gepa_single_component:
   # attention, and four stages cost ~1.6x the joint run. Confirm per stage
   # with the run plan (no --yes) before starting.
   max_metric_calls: 800
+  # docs/decisions/0022: a child must beat its parent on EVERY minibatch
+  # group ('all'), not just on the sum ('sum', gepa's default). Stricter gate
+  # at no extra cost; with --proxy a 4-group minibatch (--minibatch 4) is
+  # affordable and recommended on top of it.
+  acceptance: all
   # docs/decisions/0020 -- surrogate evaluation for the note_construction
   # stage only: 'none' (full build per candidate), 'evidence' (seed-built
   # memory, re-construct only each question's evidence notes with the
