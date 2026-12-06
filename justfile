@@ -74,6 +74,12 @@ gepa-smoke config="configs/base.yaml" *args="":
 eval candidate config="configs/base.yaml":
     uv run python scripts/run_eval.py --candidate {{candidate}} --config {{config}}
 
+# Where is a GEPA run's time going? Works on a live run. --iterations for the
+# per-iteration table.
+#   just gepa-status results/gepa_evolution_decision_<ts> --iterations
+gepa-status run_dir *args="":
+    uv run python scripts/gepa_run_status.py {{run_dir}} {{args}}
+
 # One-time: move a build cache written before it was keyed by backend/model
 # into the keyed layout, asserting which model built it. Dry run without --yes.
 #   just migrate-gepa-cache ollama qwen3.5:9b --yes
