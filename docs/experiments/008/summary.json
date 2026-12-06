@@ -1,0 +1,40 @@
+{
+  "smoke": false,
+  "resumed": false,
+  "component": "note_construction",
+  "proxy_mode": "competitors",
+  "frozen_components": [
+    "evolution_decision",
+    "evolution_strengthen",
+    "evolution_update_neighbors"
+  ],
+  "frozen_intact": true,
+  "seed_candidate_dir": "src/amem_gepa/prompts/baseline_repro",
+  "seed_overrides": {
+    "note_construction": "src/amem_gepa/prompts/note_construction.v1.txt"
+  },
+  "seed_differs_from_paper_on": [
+    "note_construction"
+  ],
+  "best_changed_components": [
+    "note_construction"
+  ],
+  "best_val_aggregate": 0.3781534318259519,
+  "num_candidates": 6,
+  "builds_performed": 0,
+  "build_cache_hits": 12,
+  "builds_resumed": 0,
+  "llm_calls": 7718,
+  "questions_answered": 1218,
+  "metric_calls": 880,
+  "evaluations": 32,
+  "build_seconds": 0.0,
+  "qa_seconds": 5675.13332813431,
+  "proxy_evaluations": 44,
+  "proxy_renotes": 5282,
+  "elapsed_seconds": 13032.145700727997,
+  "config": "configs/base.yaml",
+  "backend": "ollama",
+  "model": "qwen3.5:9b",
+  "reflection_lm": "ollama/qwen3.5:9b"
+}

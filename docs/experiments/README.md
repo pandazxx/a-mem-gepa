@@ -36,5 +36,12 @@ Tokens / $ spent on this run.
 Did it meet the success criteria in docs/00-proposal.md? What's next?
 ```
 
-Raw logs/outputs for a run live in `results/<NNN>/` (gitignored) — this doc is
-the durable, committed summary of what happened.
+Raw logs/outputs for a run live in `results/<run label>/` (gitignored) — this
+doc is the durable, committed summary of what happened.
+
+**Small artefacts are committed next to the doc**, under
+`docs/experiments/NNN/`: `summary.json`, `adapter_stats.json`,
+`run_log.json`, `candidates.json`, and any `summary.md` from the run's
+`gepa-test-eval` comparisons (tens of kilobytes). Never the build cache,
+memory pickles, or per-question progress logs. Convention started with 008;
+earlier runs' artefacts exist only on the machine that ran them.
