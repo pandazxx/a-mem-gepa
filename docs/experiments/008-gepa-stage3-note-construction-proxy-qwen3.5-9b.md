@@ -109,12 +109,27 @@ committing — is what caught it.
 
 ## Pareto front summary
 
-6 candidates, 26 iterations, 5 accepted. **TODO:** per-candidate surrogate
-aggregates from `gepa_state.bin` (snippet in 004) and the iteration table
-from `run_log.json`, to see whether the five accepts were steps or noise.
+6 candidates, 26 iterations, 5 accepted. 
+[(0, 0.3309), (1, 0.3782), (2, 0.3596), (3, 0.3371), (4, 0.3357), (5, 0.3678)]
 
 ## Before/after prompt diff
-
+```
+> diff src/amem_gepa/prompts/note_construction.v1.txt \
+     src/amem_gepa/prompts/note_construction.run008-proxy.txt
+1,3c1
+< Analyze the provided content and generate retrieval-optimized metadata based on the text. Ensure that specific entity names (people, organizations), distinct events, and critical offers or actions are captured in the output sections so they can be matched against future questions asking about them. Do not omit specific details necessary for query recall.
+<
+< Respond using EXACTLY this format (one section per header):
+---
+> Analyze the provided content and generate retrieval-optimized metadata based on the text. Ensure that specific entity names (people, organizations), distinct events, and critical offers or actions are captured in the output sections so they can be matched against future questions asking about them. Do not omit specific details necessary for query recall such as temporal frequencies, locations, and precise relational states. Avoid vague generalizations that dilute semantic meaning. Dates/times, entities, and relations the question hinges on need to be recoverable from them. Respond using EXACTLY this format (one section per header):
+9,10c7
+< Content for analysis:
+< {content}
+\ No newline at end of file
+---
+> Content for analysis: {content}
+\ No newline at end of file
+```
 
 ## Cost
 
