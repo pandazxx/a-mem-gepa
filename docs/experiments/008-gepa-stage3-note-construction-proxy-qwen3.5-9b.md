@@ -38,7 +38,7 @@ run-level numbers are comparable to those.
 | best candidate (surrogate, max over 6 candidates) | 0.3782 |
 | apparent gain, surrogate | +4.7 |
 
-6 candidates after 26 iterations (5 accepted, 19%; stage 1 was 5 of 14).
+6 candidates after 13 iterations (5 accepted, 38%; stage 1 was 5 of 14).
 Every candidate differs from the seed in `note_construction` only.
 
 **The seed line is the most informative number in this run.** v1's memory
@@ -109,16 +109,46 @@ committing — is what caught it.
 
 ## Pareto front summary
 
-6 candidates, 26 iterations, 5 accepted. 
-[(0, 0.3309), (1, 0.3782), (2, 0.3596), (3, 0.3371), (4, 0.3357), (5, 0.3678)]
+6 candidates, 13 iterations, 5 accepted (`docs/experiments/008/run_log.json`,
+`candidates.json`). Every candidate differs from the seed in
+`note_construction` only. Surrogate validation aggregates from
+`gepa_state.bin` (138-question subset, training objective):
+
+| candidate | parent | accepted at iteration | surrogate val aggregate | vs seed |
+|---|---|---|---|---|
+| 0 (seed = v1) | -- | -- | **0.3309** | -- |
+| **1 (GEPA's best)** | 0 | 1 | **0.3782** | +4.7 |
+| 2 | 0 | 4 | 0.3596 | +2.9 |
+| 3 | 1 | 5 | 0.3371 | +0.6 |
+| 4 | 2 | 7 | 0.3357 | +0.5 |
+| 5 | 0 | 12 | 0.3678 | +3.7 |
+
+The winner is the **very first proposal** (iteration 1, a direct child of
+the seed); nothing in the next twelve iterations beat it, and its own child
+(3) scored 4 points lower. Every accepted candidate sits above the seed's
+single draw, which is what the winner's curse predicts when the seed's
+score is itself a low draw (see "Results": v1's identical memory scored
+0.3798 in stage 1). Read against the full-build re-score (-1.2 vs v1), the
+whole column above is noise around the seed.
 
 ## Before/after prompt diff
-```
-> diff src/amem_gepa/prompts/note_construction.v1.txt \
-     src/amem_gepa/prompts/note_construction.run008-proxy.txt
+
+Winner committed as `src/amem_gepa/prompts/note_construction.run008-proxy.txt`
+(on record, not adopted; `vN` names are for accepted stage winners). It is
+candidate 1 above. Against `prompts/note_construction.v1.txt` the rewrite
+does two things: it appends to v1's opening instruction a list of detail
+types to preserve ("temporal frequencies, locations, and precise relational
+states", "avoid vague generalizations", "dates/times, entities, and
+relations the question hinges on need to be recoverable") -- the last
+sentence is lifted verbatim from the adapter's own reflection feedback
+(0015) -- and it collapses two line breaks (the format header onto the
+first paragraph, `{content}` onto its label). The section format and the
+three headers are unchanged.
+
+```diff
 1,3c1
 < Analyze the provided content and generate retrieval-optimized metadata based on the text. Ensure that specific entity names (people, organizations), distinct events, and critical offers or actions are captured in the output sections so they can be matched against future questions asking about them. Do not omit specific details necessary for query recall.
-<
+< 
 < Respond using EXACTLY this format (one section per header):
 ---
 > Analyze the provided content and generate retrieval-optimized metadata based on the text. Ensure that specific entity names (people, organizations), distinct events, and critical offers or actions are captured in the output sections so they can be matched against future questions asking about them. Do not omit specific details necessary for query recall such as temporal frequencies, locations, and precise relational states. Avoid vague generalizations that dilute semantic meaning. Dates/times, entities, and relations the question hinges on need to be recoverable from them. Respond using EXACTLY this format (one section per header):
@@ -132,6 +162,11 @@ committing — is what caught it.
 ```
 
 ## Cost
+
+Run artefacts are committed under `docs/experiments/008/` (`summary.json`,
+`adapter_stats.json`, `run_log.json`, `candidates.json`, and the full-build
+re-score `val-rescore-vs-v1.md`); caches, pickles and progress logs stay in
+`results/`.
 
 Local Ollama (`qwen3.5:9b`), $0 API spend.
 
