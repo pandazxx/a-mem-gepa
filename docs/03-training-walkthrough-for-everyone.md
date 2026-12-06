@@ -344,7 +344,129 @@ flowchart LR
     style Co fill:#e8eef7,stroke:#5a6b85
 ```
 
-## 9. How to read a stage's write-up
+## 9. Why a stage can take days, and why the shortcut only helps sheet 1
+
+Two things changed recently and it is easy to blame the wrong one. One
+change made answering deterministic. The other was running a sheet-2 stage
+with bigger coaching rounds and a stricter gate. The first costs nothing.
+The second is where the days went.
+
+### 9.1 What the deterministic-answering change touches
+
+Every rollout has two halves. Building the memory uses sheets 1 to 4 and is
+untouched by the change: it still runs at the paper's settings, and the
+memories it produces are the same ones the final honesty check reuses.
+Answering questions is the only half that changed: it now runs with the
+model's randomness turned off, so the same memory asked the same question
+gives the same answer every time. Turning randomness off does not make a
+call slower. It makes the score stop wobbling.
+
+```mermaid
+flowchart LR
+    subgraph Build["Build the memory  (unchanged, ~1 hour per conversation)"]
+        S1["Sheet 1 write"] --> S2["Sheet 2 decide"] --> S3["Sheet 3 link"] --> S4["Sheet 4 rewrite"]
+    end
+    subgraph Answer["Answer the questions  (now deterministic, ~5 seconds each)"]
+        Q["Question"] --> K["Make search words"] --> R["Pull cards"] --> A["Write answer"]
+    end
+    Build --> Answer
+    classDef sheet fill:#ffe9a8,stroke:#b8860b,stroke-width:3px
+    classDef det fill:#e6f4ea,stroke:#2e7d32,stroke-width:2px
+    class S1,S2,S3,S4 sheet
+    class K,A det
+```
+
+### 9.2 The shortcut, and the one sheet it works for
+
+The "rewrite only the cards a question needs" shortcut from the proxy work
+is real, and it made the sheet-1 rerun take 3.6 hours instead of 26. But
+look at what it relies on. Sheet 1 writes one card from one message,
+independently of every other card. So for a new sheet-1 candidate we can
+load the drawer that the old sheets built, pull out just the cards the
+questions depend on, rewrite those with the new sheet, and put them back.
+Nothing else in the drawer is affected.
+
+```mermaid
+flowchart LR
+    D["Drawer built once<br/>with the old sheets"] --> P["Pick the few cards<br/>the questions depend on"]
+    P --> W["Rewrite only those<br/>with the new sheet 1"]
+    W --> Q["Answer the questions"]
+    classDef cheap fill:#e6f4ea,stroke:#2e7d32,stroke-width:2px
+    class P,W cheap
+```
+
+Sheets 2, 3 and 4 are different in kind. They do not describe one card;
+they describe how a card *relates to the five cards that were already in
+the drawer when it arrived*. Which five those were depends on every card
+filed before it. What sheet 3 linked, and what sheet 4 rewrote, then
+changes what the next message's five neighbours look like. It is a chain,
+and the chain has to be replayed from the first message to know where it
+ends. There is no "just redo the cards for this question", because the
+cards for this question were shaped by cards that have nothing to do with
+it.
+
+```mermaid
+flowchart LR
+    M1["msg 1"] --> M2["msg 2"] --> M3["msg 3"] --> Mn["... msg 300"]
+    M2 -. "its 5 neighbours came<br/>from what msg 1 filed" .-> M1
+    M3 -. "its neighbours and links depend<br/>on what sheets 2-4 did at msg 2" .-> M2
+    Mn -. "and so on, all the way back" .-> M3
+    classDef chain fill:#f6e0e0,stroke:#a94442
+    class M1,M2,M3,Mn chain
+```
+
+So a sheet-2 stage pays a full build for every candidate it tries, about
+an hour per conversation on the local model. That is not a design choice
+waiting to be fixed; it is what those sheets mean.
+
+### 9.3 Where the days actually came from
+
+A stage's budget is 800 scored questions. Those questions get spent in two
+very different ways:
+
+- **Scoring an accepted rewrite on the practice set** costs 138 questions
+  against memories that are already built and saved. Cheap: minutes.
+- **One coaching round** costs as many questions as there are groups in
+  the round, but each group is a fresh build of the child's memory. In a
+  sheet-2 stage that is an hour per group.
+
+The stricter gate ("the child must win on every group, not just on the
+total") means fewer rewrites are accepted. That is the point of it. But
+every rewrite that is *not* accepted leaves its 138 questions in the
+budget, and the budget goes on being spent one coaching round at a time,
+each round a set of hour-long builds. Make the rounds four groups wide and
+each round is four hours.
+
+```mermaid
+flowchart TD
+    subgraph Before["Stage 2 as run in November: lenient gate, 2 groups per round"]
+        B1["5 rewrites accepted = 690 cheap questions"] --> B2["11 rounds x 2 builds = 22 builds"] --> B3["about 35 hours"]
+    end
+    subgraph After["Same stage with the strict gate and 4 groups per round"]
+        A1["few or no rewrites accepted = almost nothing spent cheaply"] --> A2["up to 165 rounds x 4 builds = 660 builds"] --> A3["weeks"]
+    end
+    style B3 fill:#e6f4ea,stroke:#2e7d32
+    style A3 fill:#f6e0e0,stroke:#a94442
+```
+
+The deterministic answering played no part in that arithmetic. If
+anything it helps: with the wobble gone, a child that genuinely improves
+the memory will clear the strict gate instead of losing to a bad answer
+draw.
+
+### 9.4 What to do about it
+
+- For sheet-2, 3 and 4 stages, keep coaching rounds at two groups and
+  give the run a **time cap** rather than trusting the question budget.
+  A run that hits its cap still finishes properly: it re-scores its best
+  candidates and writes its summary, and it can be resumed later with the
+  same label and a higher cap.
+- Use four-group rounds only with the sheet-1 shortcut, where a group
+  costs minutes.
+- The run plan now prints the worst case in builds before anything starts
+  and warns if no cap is set.
+
+## 10. How to read a stage's write-up
 
 Each stage produces one page in [experiments/](experiments/README.md).
 The parts worth looking at, in order:
@@ -363,7 +485,7 @@ A good outcome for the project as a whole is not "every stage kept". It
 is four clear answers of the form "rewriting this sheet does / does not
 help, by this much, at this cost".
 
-## 10. Questions people ask
+## 11. Questions people ask
 
 **Could a frozen sheet change by accident?** No. The training tool only
 swaps in the sheets it asked the coach about, and every candidate's
@@ -397,7 +519,20 @@ opened when a stage is finished and a winner has been chosen.
 code. The current order is a reasoned default (upstream first, then the
 librarian's own order), not a rule.
 
-## 11. Glossary
+**Did making answers deterministic make the run slower?** No. It changes
+only the answering half, which is seconds per question, and it does not
+touch how memories are built. The long run was a sheet-2 stage with wider
+coaching rounds and a stricter gate, which together spent the budget on
+hour-long builds instead of minute-long scorings. Section 9 walks through
+it.
+
+**Why can't the shortcut be used for sheets 2 to 4?** Because those sheets
+describe relationships between a card and the cards already in the drawer,
+and those relationships are built up message by message. Rewriting one
+card's links in isolation would not reproduce what a real replay does.
+Sheet 1 writes each card on its own, which is why the shortcut works there.
+
+## 12. Glossary
 
 - **Sheet / prompt.** An instruction text the AI model follows for one
   step. The four trained ones are write-the-card, decide, link, rewrite.
