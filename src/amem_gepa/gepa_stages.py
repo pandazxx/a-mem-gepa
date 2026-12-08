@@ -118,3 +118,119 @@ def load_seed_candidate(seed_dir: Path, overrides: Mapping[str, Path] | None = N
         _check_component(component)
         candidate[component] = Path(path).read_text()
     return candidate
+
+
+# ---------------------------------------------------------------------------
+# Training-signal noise control (docs/decisions/0022)
+# ---------------------------------------------------------------------------
+
+
+class AllElementsImproveAcceptance:
+    """gepa AcceptanceCriterion (duck-typed `should_accept(proposal, state)`):
+    accept a child only if it beats its parent on EVERY minibatch element,
+    not merely on the sum. With 2-group minibatches the default sum rule let
+    children through on one lucky group (experiments/004: 3 of 13 accepted
+    candidates were below the seed on full validation); requiring both
+    groups to improve is a stricter gate at zero extra cost."""
+
+    def should_accept(self, proposal, state) -> bool:
+        before = list(proposal.subsample_scores_before or [])
+        after = list(proposal.subsample_scores_after or [])
+        if not before or len(before) != len(after):
+            return False
+        return all(a > b for a, b in zip(after, before, strict=True))
+
+
+ACCEPTANCE_CRITERIA = {
+    "sum": "strict_improvement",  # gepa's default: sum(after) > sum(before)
+    "all": AllElementsImproveAcceptance,
+}
+
+
+def make_acceptance(name: str):
+    """'sum' -> gepa's built-in string, 'all' -> AllElementsImproveAcceptance()."""
+    try:
+        value = ACCEPTANCE_CRITERIA[name]
+    except KeyError as e:
+        raise ValueError(f"acceptance must be one of {sorted(ACCEPTANCE_CRITERIA)}, got {name!r}") from e
+    return value() if isinstance(value, type) else value
+
+
+def rescore_candidates(
+    adapter,
+    candidates: list[dict[str, str]],
+    gepa_scores: list[float],
+    valset: list,
+    top_k: int = 3,
+) -> list[dict]:
+    """Fresh re-evaluation of the seed and the top-k candidates by GEPA's
+    validation aggregate, on the same valset, through adapter.evaluate().
+
+    Why: GEPA's reported best score is the maximum of several noisy
+    evaluations and is biased upward (the winner's curse -- experiments/008:
+    the same memory scored 0.3798 as a selected winner and 0.3309 as a fresh
+    seed). A fresh pass gives every candidate one unbiased draw, and the
+    seed's fresh score is the only fair baseline for the winner's. Cheap:
+    accepted candidates' validation builds are cached, so this is QA only.
+
+    Returns rows sorted by fresh score, each {idx, gepa_score, fresh_score,
+    delta_vs_fresh_seed}; the seed (idx 0) is always included.
+    """
+    order = sorted(range(len(candidates)), key=lambda i: gepa_scores[i], reverse=True)
+    chosen = [0] + [i for i in order if i != 0][: max(0, top_k)]
+    fresh: dict[int, float] = {}
+    for idx in chosen:
+        batch = adapter.evaluate(valset, candidates[idx])
+        fresh[idx] = sum(batch.scores) / len(batch.scores) if batch.scores else 0.0
+    seed_fresh = fresh[0]
+    rows = [
+        {
+            "idx": idx,
+            "gepa_score": float(gepa_scores[idx]),
+            "fresh_score": float(fresh[idx]),
+            "delta_vs_fresh_seed": float(fresh[idx] - seed_fresh),
+        }
+        for idx in chosen
+    ]
+    rows.sort(key=lambda r: r["fresh_score"], reverse=True)
+    return rows
+
+
+def format_rescore(rows: list[dict]) -> str:
+    lines = ["| candidate | GEPA val (max of noisy draws) | fresh val | vs fresh seed |", "|---|---|---|---|"]
+    for r in rows:
+        tag = " (seed)" if r["idx"] == 0 else ""
+        lines.append(
+            f"| {r['idx']}{tag} | {r['gepa_score']:.4f} | {r['fresh_score']:.4f} | {r['delta_vs_fresh_seed']:+.4f} |"
+        )
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# Wall-clock / iteration caps for build-bound stages (docs/decisions/0022,
+# addendum). GEPA's budget is metric calls; for a full-build stage the real
+# cost is builds per iteration, and a strict acceptance rule means the
+# metric-call budget is spent almost entirely on minibatch iterations, each
+# of which builds `minibatch` conversations. 800 calls with nothing accepted
+# is ~330 iterations x 2 builds x ~1 h.
+# ---------------------------------------------------------------------------
+
+
+class MaxIterationsStopper:
+    """gepa StopperProtocol: stop once GEPA has run `max_iterations`
+    iterations (state.i counts them, resumes included)."""
+
+    def __init__(self, max_iterations: int):
+        self.max_iterations = int(max_iterations)
+
+    def __call__(self, gepa_state) -> bool:
+        return int(getattr(gepa_state, "i", 0)) >= self.max_iterations
+
+
+def worst_case_builds(max_metric_calls: int, valset_size: int, minibatch: int) -> int:
+    """Builds a stage can cost if NO candidate is ever accepted: every metric
+    call after the seed's validation pass is a minibatch element, and each
+    element is one (child) build. Parent-side builds are cache hits after
+    the first iteration, so this is the child-side count."""
+    remaining = max(0, int(max_metric_calls) - int(valset_size))
+    return remaining  # one build per minibatch element

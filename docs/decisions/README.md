@@ -35,3 +35,4 @@ but behind no reported result.
 | [0019](0019-sequential-single-prompt-training.md) | Train one prompt at a time, the other three frozen; note construction first | Accepted. Stage 1 done (experiments/005). |
 | [0020](0020-proxy-evaluation-for-note-construction.md) | Train note construction without full rebuilds: re-note question-relevant notes on a seed-built memory | Accepted after calibration (2026-11-29). `--proxy competitors` recommended for note-construction stages; winners still re-scored with full builds. |
 | [0021](0021-thinking-mode-config-and-claude-coach.md) | Configurable thinking mode; Claude as the coach through the official SDK | Accepted. |
+| [0022](0022-training-signal-noise-control.md) | Training-signal noise control: deterministic QA for training rollouts, every-group acceptance, fresh run-end re-score | Accepted. Test comparison keeps the paper's temperatures. |

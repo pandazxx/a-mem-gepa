@@ -81,6 +81,39 @@ def main(
         "surrogate: re-score the winner with a full build (`just gepa-test-eval <best> --split val`) "
         "before committing it. Default: gepa_single_component.proxy_mode (none).",
     ),
+    qa_temperature: float = typer.Option(
+        None,
+        "--qa-temperature",
+        help="Temperature for QA-time calls (keyword query + answer) in every training/validation rollout "
+        "(docs/decisions/0022). Default: gepa.qa_temperature (0.0 = deterministic answering, so GEPA "
+        "selects on memory quality rather than answer-sampling noise). Builds are never affected. "
+        "Pass -1 to use the paper's temperatures.",
+    ),
+    minibatch: int = typer.Option(
+        None, "--minibatch", help="Override reflection_minibatch_size (groups = builds per iteration)."
+    ),
+    acceptance: str = typer.Option(
+        None,
+        "--acceptance",
+        help="'all' (default for --component stages, docs/decisions/0022): a child must beat its parent on "
+        "EVERY minibatch group; 'sum': gepa's default, sum of scores.",
+    ),
+    max_hours: float = typer.Option(
+        None,
+        "--max-hours",
+        help="Stop (gracefully, at an iteration boundary) after this much wall-clock, whichever of this "
+        "and max_metric_calls comes first. The metric-call budget is the wrong unit for full-build "
+        "stages: with a strict acceptance rule nearly every call is a child build (~1 h each).",
+    ),
+    max_iterations: int = typer.Option(
+        None, "--max-iterations", help="Stop after this many GEPA iterations (resumes count from the saved state)."
+    ),
+    rescore_top_k: int = typer.Option(
+        None,
+        "--rescore-top-k",
+        help="After the run, re-evaluate the seed and the top-k candidates fresh on validation and report "
+        "those next to GEPA's (docs/decisions/0022, winner's curse). Default: gepa.rescore_top_k (3); 0 disables.",
+    ),
 ):
     load_dotenv()
 
@@ -95,10 +128,15 @@ def main(
     from amem_gepa.gepa_stages import (
         COMPONENT_ORDER,
         FixedComponentSelector,
+        MaxIterationsStopper,
         changed_components,
+        format_rescore,
         frozen_components,
         load_seed_candidate,
+        make_acceptance,
         parse_seed_override,
+        rescore_candidates,
+        worst_case_builds,
     )
     from amem_gepa.reflection_lm import ReflectionSettings, build_reflection_lm, reflection_stats
     from amem_gepa.repro_injection import (
@@ -122,6 +160,13 @@ def main(
         gepa_cfg.update(cfg.get("gepa_smoke", {}))
     if max_metric_calls is not None:
         gepa_cfg["max_metric_calls"] = max_metric_calls
+    if minibatch is not None:
+        gepa_cfg["reflection_minibatch_size"] = minibatch
+    if qa_temperature is not None:
+        gepa_cfg["qa_temperature"] = None if qa_temperature < 0 else qa_temperature
+    qa_temp = gepa_cfg.get("qa_temperature", None)
+    acceptance_name = acceptance or gepa_cfg.get("acceptance", "all" if component else "sum")
+    top_k = rescore_top_k if rescore_top_k is not None else int(gepa_cfg.get("rescore_top_k", 3))
     proxy_mode = proxy or gepa_cfg.get("proxy_mode", "none") or "none"
     if proxy_mode != "none":
         if proxy_mode not in ("evidence", "competitors"):
@@ -249,11 +294,28 @@ def main(
     typer.echo(f"  trainset:             {len(trainset)} groups over {len(train_convs)} conversations")
     typer.echo(f"  valset:               {len(valset)} questions over {len(val_convs)} conversations")
     typer.echo(f"  reflection minibatch: {minibatch} groups (= up to {minibatch} memory builds/iteration)")
+    typer.echo(f"  acceptance:           {acceptance_name} ({'child must beat parent on every group' if acceptance_name == 'all' else 'sum of group scores'})")
+    typer.echo(
+        "  QA temperature:       "
+        + (f"{qa_temp} for training/validation rollouts (docs/decisions/0022; builds unaffected)" if qa_temp is not None else "paper's (0.7 / temperature_c5)")
+    )
+    typer.echo(f"  run-end re-score:     seed + top-{top_k} candidates, fresh on validation" if top_k else "  run-end re-score:     off")
     typer.echo(f"  max_metric_calls:     {gepa_cfg['max_metric_calls']}")
     typer.echo(
         f"  budget arithmetic:    each full val eval costs {len(valset)} metric calls "
         f"(+{len(val_convs)} builds, cached per candidate); each minibatch costs {minibatch}."
     )
+    if proxy_mode == "none":
+        worst = worst_case_builds(gepa_cfg["max_metric_calls"], len(valset), minibatch)
+        typer.echo(
+            f"  WORST CASE:           if nothing is accepted, the budget buys ~{worst // minibatch} iterations "
+            f"= ~{worst} child builds (~{worst} h at ~1 h/build on a local 9B model). Cap with --max-hours "
+            f"/ --max-iterations{'' if (max_hours or max_iterations) else ' -- neither is set'}."
+        )
+    if max_hours:
+        typer.echo(f"  wall-clock cap:       {max_hours} h (graceful stop at the next iteration boundary)")
+    if max_iterations:
+        typer.echo(f"  iteration cap:        {max_iterations} iterations")
     typer.echo(f"  adversarial scoring:  {gepa_cfg.get('adversarial_scoring', 'refusal')} (docs/decisions/0015)")
     resuming = (run_dir / "gepa_state.bin").exists()
     resume_note = "  (RESUMING -- gepa_state.bin found)" if resuming else ""
@@ -276,7 +338,15 @@ def main(
     # seed it grew from. Resuming under a different --component would freeze
     # the wrong three prompts and zero-score the pool's own candidates.
     stage_path = run_dir / "stage.json"
-    stage_info = {"component": component, "seed_hash": candidate_hash(seed_candidate), "proxy_mode": proxy_mode}
+    # qa_temperature is part of the run's identity: GEPA's state carries
+    # scores produced at one temperature, and resuming under another would
+    # mix two scales (docs/decisions/0022).
+    stage_info = {
+        "component": component,
+        "seed_hash": candidate_hash(seed_candidate),
+        "proxy_mode": proxy_mode,
+        "qa_temperature": qa_temp,
+    }
     if stage_path.exists():
         prior = json.loads(stage_path.read_text())
         if prior != stage_info:
@@ -333,6 +403,7 @@ def main(
         seed_candidate=seed_candidate,
         proxy_mode=proxy_mode,
         proxy_competitors_k=gepa_cfg.get("proxy_competitors_k", 10),
+        qa_temperature=qa_temp,
     )
     coach = build_reflection_lm(reflection)
 
@@ -342,6 +413,14 @@ def main(
     seed_out.mkdir(parents=True, exist_ok=True)
     for name, text in seed_candidate.items():
         (seed_out / f"{name}.txt").write_text(text)
+
+    stoppers = []
+    if max_hours:
+        from gepa.utils.stop_condition import TimeoutStopCondition
+
+        stoppers.append(TimeoutStopCondition(timeout_seconds=max_hours * 3600))
+    if max_iterations:
+        stoppers.append(MaxIterationsStopper(max_iterations))
 
     result = gepa.optimize(
         seed_candidate=seed_candidate,
@@ -357,6 +436,13 @@ def main(
         # One component per stage (docs/decisions/0019) or GEPA's default
         # round-robin over all four.
         module_selector=FixedComponentSelector(component) if component else "round_robin",
+        # docs/decisions/0022: 'all' = a child must beat its parent on every
+        # minibatch group; gepa's default 'sum' let one lucky group carry it.
+        acceptance_criterion=make_acceptance(acceptance_name),
+        # Wall-clock / iteration caps (docs/decisions/0022 addendum); gepa
+        # also adds its own FileStopper (results/<label>/gepa.stop) and the
+        # metric-call stopper, any of which ends the run.
+        stop_callbacks=stoppers or None,
         run_dir=str(run_dir),
         display_progress_bar=True,
         raise_on_exception=False,
@@ -366,6 +452,28 @@ def main(
     best_dir.mkdir(parents=True, exist_ok=True)
     for name, text in result.best_candidate.items():
         (best_dir / f"{name}.txt").write_text(text)
+
+    # docs/decisions/0022: GEPA's best score is a max over noisy draws. Give the
+    # seed and the top candidates one fresh, unbiased evaluation each and
+    # report those side by side; the fresh seed is the fair baseline.
+    rescore_rows: list[dict] = []
+    if top_k:
+        typer.echo(f"\nRun-end re-score: seed + top-{top_k} candidates on the {len(valset)}-question validation set ...")
+        rescore_rows = rescore_candidates(
+            adapter, list(result.candidates), list(result.val_aggregate_scores), valset, top_k=top_k
+        )
+        (run_dir / "rescore.json").write_text(json.dumps(rescore_rows, indent=2))
+        typer.echo(format_rescore(rescore_rows))
+        best_fresh = rescore_rows[0]
+        if best_fresh["idx"] != result.best_idx:
+            typer.echo(
+                f"NOTE: fresh re-score ranks candidate {best_fresh['idx']} first, not GEPA's best "
+                f"({result.best_idx}). best_candidate/ is GEPA's; best_fresh_candidate/ is the fresh winner."
+            )
+        fresh_dir = run_dir / "best_fresh_candidate"
+        fresh_dir.mkdir(parents=True, exist_ok=True)
+        for name, text in result.candidates[best_fresh["idx"]].items():
+            (fresh_dir / f"{name}.txt").write_text(text)
 
     best_changed = changed_components(result.best_candidate, seed_candidate)
     frozen_intact = all(result.best_candidate.get(n) == t for n, t in frozen.items())
@@ -379,6 +487,12 @@ def main(
         "resumed": resuming,
         "component": component,
         "proxy_mode": proxy_mode,
+        "qa_temperature": qa_temp,
+        "acceptance": acceptance_name,
+        "reflection_minibatch_size": minibatch,
+        "max_hours": max_hours,
+        "max_iterations": max_iterations,
+        "rescore": rescore_rows,
         "frozen_components": sorted(frozen),
         "frozen_intact": frozen_intact,
         "seed_candidate_dir": str(seed_dir),
