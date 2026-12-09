@@ -74,6 +74,13 @@ gepa-smoke config="configs/base.yaml" *args="":
 eval candidate config="configs/base.yaml":
     uv run python scripts/run_eval.py --candidate {{candidate}} --config {{config}}
 
+# LLM format-failure statistics for a run: task-model replies the parsers
+# could not use (per prompt kind, from cached build traces) and coach
+# rewrites that failed template validation.
+#   just gepa-failures results/gepa_evolution_decision_<ts>
+gepa-failures run_dir *args="":
+    uv run python scripts/gepa_failure_stats.py {{run_dir}} {{args}}
+
 # One-time: move a build cache written before it was keyed by backend/model
 # into the keyed layout, asserting which model built it. Dry run without --yes.
 #   just migrate-gepa-cache ollama qwen3.5:9b --yes
