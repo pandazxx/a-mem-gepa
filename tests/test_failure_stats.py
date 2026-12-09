@@ -34,6 +34,8 @@ def test_task_and_coach_stats_from_synthetic_run(tmp_path):
         {"kind": "keywords_fallback", "prompt": "List exactly 5 keywords", "response": "a, b", "temperature": 0.3},
         {"kind": "evolution_decision", "prompt": "D ...", "response": "DECISION: NO_EVOLUTION\nREASON: r", "temperature": 0.7},
         {"kind": "evolution_decision", "prompt": "D ...", "response": "maybe link them?", "temperature": 0.7},
+        {"kind": "note_construction", "prompt": "N ...", "response": "", "temperature": 0.7,
+         "error": "prediction aborted, token repeat limit reached (status code: 500)"},
     ]
     (build / "build_trace.json").write_text(json.dumps({"conversation_id": "conv-a", "candidate_hash": h, "records": records}))
     (run / "run_log.json").write_text(json.dumps([
@@ -46,8 +48,10 @@ def test_task_and_coach_stats_from_synthetic_run(tmp_path):
 
     task = task_model_stats(run, cache)
     assert task["builds"] == 1
-    assert task["calls"] == {"note_construction": 2, "keywords_fallback": 1, "evolution_decision": 2}
+    assert task["calls"] == {"note_construction": 3, "keywords_fallback": 1, "evolution_decision": 2}
     assert task["malformed"] == {"note_construction": 1, "evolution_decision": 1}
+    assert task["failed"] == {"note_construction": 1}
+    assert task["error_classes"] == {"ollama runaway-repetition abort": 1}
     coach = coach_stats(run)
     assert coach == {
         "iterations": 2,
@@ -56,5 +60,24 @@ def test_task_and_coach_stats_from_synthetic_run(tmp_path):
         "problems": {"missing placeholder": 1},
     }
     text = format_report(task, coach)
-    assert "note_construction               2           1    50.0%" in text
+    assert "note_construction               3           1    33.3%        1" in text
+    assert "runaway-repetition abort" in text
     assert "children scored 0 on their minibatch: 1 (50%)" in text
+
+
+def test_recording_llm_records_a_failed_call_then_reraises():
+    import pytest
+
+    from amem_gepa.repro_injection import RecordingLLM
+
+    class _Boom:
+        def get_completion(self, prompt, temperature=0.7):
+            raise RuntimeError("prediction aborted, token repeat limit reached (status code: 500)")
+
+    llm = RecordingLLM(_Boom(), CAND)
+    with pytest.raises(RuntimeError):
+        llm.get_completion("N something")
+    assert len(llm.records) == 1
+    rec = llm.records[0]
+    assert rec.kind == "note_construction" and rec.response == "" and "repeat limit" in rec.error
+    assert rec.to_dict()["error"].startswith("prediction aborted")

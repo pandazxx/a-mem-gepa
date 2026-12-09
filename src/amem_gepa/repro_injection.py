@@ -182,9 +182,21 @@ class LLMCallRecord:
     prompt: str
     response: str
     temperature: float
+    # Set when the call raised after the vendored controller's own retries
+    # (e.g. Ollama's runaway-repetition guard: "prediction aborted, token
+    # repeat limit reached", HTTP 500). The vendored code then degrades
+    # silently -- heuristic keywords for a note, no-op for an evolution step
+    # -- so without this field the failure would leave no trace at all.
+    error: str | None = None
 
     def to_dict(self) -> dict:
-        return {"kind": self.kind, "prompt": self.prompt, "response": self.response, "temperature": self.temperature}
+        return {
+            "kind": self.kind,
+            "prompt": self.prompt,
+            "response": self.response,
+            "temperature": self.temperature,
+            "error": self.error,
+        }
 
 
 class RecordingLLM:
@@ -213,14 +225,21 @@ class RecordingLLM:
         return "other"
 
     def get_completion(self, prompt: str, temperature: float = 0.7) -> str:
-        response = self._inner.get_completion(prompt, temperature=temperature)
-        self.records.append(
-            LLMCallRecord(
-                kind=self.classify(prompt),
-                prompt=prompt[:_PROMPT_CHARS_KEPT],
-                response=response,
-                temperature=temperature,
+        kind = self.classify(prompt)
+        try:
+            response = self._inner.get_completion(prompt, temperature=temperature)
+        except Exception as e:
+            # Record the failure, then let the vendored caller handle it the
+            # way it always has (fallback heuristics / no-op). Counted by
+            # failure_stats as a failed call of this kind.
+            self.records.append(
+                LLMCallRecord(
+                    kind=kind, prompt=prompt[:_PROMPT_CHARS_KEPT], response="", temperature=temperature, error=str(e)
+                )
             )
+            raise
+        self.records.append(
+            LLMCallRecord(kind=kind, prompt=prompt[:_PROMPT_CHARS_KEPT], response=response, temperature=temperature)
         )
         return response
 

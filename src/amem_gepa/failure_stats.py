@@ -74,13 +74,15 @@ def task_model_stats(run_dir: Path, cache_dir: Path) -> dict:
         return {"error": f"{cands_path} not found (written by GEPA each iteration)"}
     candidates = json.loads(cands_path.read_text())
     per_candidate = []
-    totals: dict[str, Counter] = {"calls": Counter(), "malformed": Counter()}
+    totals: dict[str, Counter] = {"calls": Counter(), "malformed": Counter(), "failed": Counter()}
+    error_kinds: Counter = Counter()
     builds_total = 0
     for idx, cand in enumerate(candidates):
         h = candidate_hash({k: cand[k] for k in COMPONENTS if k in cand})
         files = trace_files_for(cache_dir, h)
         calls: Counter = Counter()
         malformed: Counter = Counter()
+        failed: Counter = Counter()
         for f in files:
             try:
                 records = json.loads(f.read_text()).get("records", [])
@@ -89,15 +91,44 @@ def task_model_stats(run_dir: Path, cache_dir: Path) -> dict:
             for r in records:
                 kind = r.get("kind", "other")
                 calls[kind] += 1
-                if is_malformed(kind, r.get("response", "")):
+                if r.get("error"):
+                    # The call raised (e.g. Ollama "token repeat limit reached"
+                    # after the vendored retries); the pipeline degraded silently.
+                    failed[kind] += 1
+                    error_kinds[_error_class(r["error"])] += 1
+                elif is_malformed(kind, r.get("response", "")):
                     malformed[kind] += 1
         builds_total += len(files)
         totals["calls"].update(calls)
         totals["malformed"].update(malformed)
+        totals["failed"].update(failed)
         per_candidate.append(
-            {"idx": idx, "hash": h, "builds": len(files), "calls": dict(calls), "malformed": dict(malformed)}
+            {
+                "idx": idx, "hash": h, "builds": len(files),
+                "calls": dict(calls), "malformed": dict(malformed), "failed": dict(failed),
+            }
         )
-    return {"per_candidate": per_candidate, "builds": builds_total, "calls": dict(totals["calls"]), "malformed": dict(totals["malformed"])}
+    return {
+        "per_candidate": per_candidate,
+        "builds": builds_total,
+        "calls": dict(totals["calls"]),
+        "malformed": dict(totals["malformed"]),
+        "failed": dict(totals["failed"]),
+        "error_classes": dict(error_kinds),
+    }
+
+
+def _error_class(message: str) -> str:
+    m = message.lower()
+    if "repeat limit" in m:
+        return "ollama runaway-repetition abort"
+    if "timeout" in m or "timed out" in m:
+        return "timeout"
+    if "status code: 5" in m or "500" in m:
+        return "server 5xx"
+    if "connection" in m:
+        return "connection"
+    return "other"
 
 
 def coach_stats(run_dir: Path) -> dict:
@@ -154,14 +185,18 @@ def format_report(task: dict, coach: dict) -> str:
         lines.append(f"  {task['error']}")
         return "\n".join(lines)
     lines.append(f"  build traces found: {task['builds']} (across all candidates in candidates.json)")
-    lines.append("  kind                        calls   malformed   rate")
+    lines.append("  kind                        calls   malformed   rate     failed(raised)")
     for kind in list(_MARKERS) + sorted(k for k in task["calls"] if k not in _MARKERS):
         c = task["calls"].get(kind, 0)
         m = task["malformed"].get(kind)
+        fl = task.get("failed", {}).get(kind, 0)
         if not c:
             continue
         rate = f"{m / c * 100:5.1f}%" if m is not None else "   n/a"
-        lines.append(f"  {kind:26s} {c:6d}   {m if m is not None else '-':>9}   {rate}")
+        lines.append(f"  {kind:26s} {c:6d}   {m if m is not None else '-':>9}   {rate}   {fl:>6}")
+    if task.get("error_classes"):
+        lines.append(f"  failed-call classes: {task['error_classes']}")
+        lines.append("  (a failed note call becomes heuristic keywords; a failed evolution call becomes a no-op)")
     lines.append("  (keywords_fallback = the retry the pipeline issues after a malformed note reply;")
     lines.append("   its count should track note_construction's malformed count)")
     worst = sorted(
