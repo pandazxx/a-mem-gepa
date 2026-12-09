@@ -183,6 +183,7 @@ def fake_repro(monkeypatch, tmp_path):
             "model": "gpt-4o-mini",
             "cache_dir": tmp_path / "gepa_cache",
             "ensure_nltk": False,  # no network in unit tests; covered by its own test below
+            "health_check": False,  # fakes don't answer READY; covered by its own tests below
         }
         defaults.update(kwargs)
         return AMemGEPAAdapter(**defaults)
@@ -673,3 +674,72 @@ def test_legacy_cache_layout_is_detected_and_migrated(fake_repro, tmp_path, capl
     # Second run is a no-op and never overwrites.
     (cache / h).mkdir()
     assert migrate_legacy_cache(cache, "ollama", "qwen3.5:9b") == []
+
+
+# ---------------------------------------------------------------------------
+# task-model health guard (docs/decisions/0022 addendum)
+# ---------------------------------------------------------------------------
+
+
+class _HealthLLM(_AnswerFromTable):
+    """Answers the canary with whatever `reply` is set to."""
+
+    reply: ClassVar[str] = "READY"
+
+    def get_completion(self, prompt, temperature=0.7):
+        if prompt.startswith("Reply with exactly one word"):
+            return _HealthLLM.reply
+        return super().get_completion(prompt, temperature=temperature)
+
+
+def _with_health_llm(monkeypatch):
+    original_init = _FakeMemorySystem.__init__
+
+    def init(self):
+        original_init(self)
+        self.llm_controller = types.SimpleNamespace(llm=_HealthLLM())
+
+    monkeypatch.setattr(_FakeMemorySystem, "__init__", init)
+
+
+def test_health_guard_passes_on_ready_and_builds_normally(fake_repro, monkeypatch, tmp_path):
+    from amem_gepa.gepa_adapter import looks_degenerate
+
+    assert not looks_degenerate("READY")
+    assert looks_degenerate("/" * 80)
+    assert looks_degenerate("Thinking..." + "/" * 100)
+
+    _with_health_llm(monkeypatch)
+    _HealthLLM.reply = "READY"
+    adapter = fake_repro(health_check=True, stats_path=tmp_path / "run" / "adapter_stats.json")
+    out = adapter.evaluate([_group()], CANDIDATE)
+    assert out.scores == [1.0]
+    assert adapter.builds_performed == 1
+    assert adapter.health_checks >= 2  # evaluate + fresh build
+    assert adapter.health_failures == 0
+    assert not (tmp_path / "run" / "gepa.stop").exists()
+
+
+def test_health_guard_refuses_to_build_or_cache_garbage_and_stops_the_run(fake_repro, monkeypatch, tmp_path):
+    from amem_gepa.gepa_adapter import TaskModelUnhealthy
+
+    _with_health_llm(monkeypatch)
+    _HealthLLM.reply = "Thinking...\n" + "/" * 120  # the driver-mismatch symptom
+    adapter = fake_repro(health_check=True, stats_path=tmp_path / "run" / "adapter_stats.json")
+    with pytest.raises(TaskModelUnhealthy):
+        adapter.evaluate([_group()], CANDIDATE)
+    assert adapter.builds_performed == 0
+    assert not list((adapter.cache_dir).rglob("memories.pkl")), "nothing cached"
+    assert "unhealthy" in (tmp_path / "run" / "gepa.stop").read_text()
+
+    _HealthLLM.reply = "Sure! What would you like to talk about?"  # alive but not following instructions
+    adapter2 = fake_repro(health_check=True)
+    with pytest.raises(TaskModelUnhealthy):
+        adapter2.evaluate([_group()], CANDIDATE)
+
+
+def test_health_guard_can_be_disabled(fake_repro, monkeypatch):
+    _with_health_llm(monkeypatch)
+    _HealthLLM.reply = "/" * 80
+    adapter = fake_repro(health_check=False)
+    assert adapter.evaluate([_group()], CANDIDATE).scores == [1.0]

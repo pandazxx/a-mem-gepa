@@ -187,7 +187,13 @@ def repro(monkeypatch, tmp_path):
         monkeypatch.setitem(sys.modules, name, mod)
 
     def make(**kw):
-        defaults = {"backend": "openai", "model": "m", "cache_dir": tmp_path / "cache", "ensure_nltk": False}
+        defaults = {
+            "backend": "openai",
+            "model": "m",
+            "cache_dir": tmp_path / "cache",
+            "ensure_nltk": False,
+            "health_check": False,
+        }
         defaults.update(kw)
         return AMemGEPAAdapter(**defaults)
 

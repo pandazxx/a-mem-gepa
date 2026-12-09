@@ -146,6 +146,34 @@ def migrate_legacy_cache(cache_dir: Path, backend: str, model: str) -> list[tupl
     return moved
 
 
+# docs/decisions/0022 addendum -- task-model health guard. A broken GPU
+# driver (nvidia-smi: "Driver/library version mismatch") made qwen3.5:9b
+# answer "hello" with '//////...' until Ollama's repeat guard aborted it,
+# while a GEPA run kept building memories from that output and caching
+# them. The vendored controllers retry and then degrade silently, so
+# nothing stopped. This canary runs the same tiny prompt the vendored
+# connectivity check uses, before every fresh build / proxy re-noting and
+# at the start of every evaluation, and on failure raises
+# TaskModelUnhealthy AND drops gepa.stop into the run dir so the engine
+# ends at the next boundary instead of looping on garbage.
+HEALTH_PROMPT = "Reply with exactly one word: READY"
+
+
+class TaskModelUnhealthy(RuntimeError):
+    """The task model is returning garbage or nothing; refuse to build, score or cache."""
+
+
+def looks_degenerate(text: str) -> bool:
+    """Runaway output: one character or one short token dominating the reply."""
+    s = (text or "").strip()
+    if len(s) < 16:
+        return False
+    counts: dict[str, int] = {}
+    for ch in s:
+        counts[ch] = counts.get(ch, 0) + 1
+    return max(counts.values()) / len(s) > 0.5
+
+
 # Run-level counters persisted to `stats_path` after every evaluate() so a
 # resumed run (same --run-label, docs/decisions/0017) reports totals for the
 # whole run, not just the latest process.
@@ -236,6 +264,7 @@ class AMemGEPAAdapter:
         seed_candidate: Mapping[str, str] | None = None,
         proxy_mode: str = "none",
         proxy_competitors_k: int = 10,
+        health_check: bool = True,
     ):
         if adversarial_scoring not in ("refusal", "paper"):
             raise ValueError(f"adversarial_scoring must be 'refusal' or 'paper', got {adversarial_scoring!r}")
@@ -244,6 +273,9 @@ class AMemGEPAAdapter:
         self.seed_candidate = dict(seed_candidate) if seed_candidate else None
         self.proxy_mode = proxy_mode
         self.proxy_competitors_k = proxy_competitors_k
+        self.health_check = bool(health_check)
+        self.health_checks = 0
+        self.health_failures = 0
         if proxy_mode != "none":
             # docs/decisions/0020: the surrogate re-notes on a memory built
             # with the SEED prompts, so it needs the seed, and it is only a
@@ -349,6 +381,7 @@ class AMemGEPAAdapter:
     ) -> EvaluationBatch[ItemTrajectory, Any]:
         started = time.monotonic()
         before = (self.builds_performed, self.build_cache_hits, self.questions_answered)
+        self._assert_task_model_healthy(candidate, where="evaluate")
         result = self._evaluate(batch, candidate, capture_traces)
         self.metric_calls += len(batch)
         self.evaluations += 1
@@ -590,6 +623,11 @@ class AMemGEPAAdapter:
             except Exception as e:  # noqa: BLE001
                 logger.warning("[%s] cache load failed (%s) -- rebuilding", conv_id, e)
 
+        # About to spend a build and cache its result: make sure the model is
+        # producing sane output first (a cached garbage build poisons every
+        # later evaluation of this candidate, docs/decisions/0022 addendum).
+        self._assert_task_model_healthy(candidate, where=f"build {conv_id}", agent=agent)
+
         build_trace = BuildTrace(conversation_id=conv_id, candidate_hash=cand_hash)
         partial = self._partial_paths(paths["dir"])
         start_turn = 0
@@ -673,6 +711,50 @@ class AMemGEPAAdapter:
             logger.warning("[%s] cache write failed: %s", conv_id, e)
 
         return agent, build_trace, False, None
+
+    # ------------------------------------------------------------------
+    # task-model health guard (docs/decisions/0022 addendum)
+    # ------------------------------------------------------------------
+
+    def _assert_task_model_healthy(self, candidate: dict[str, str], where: str, agent=None) -> None:
+        if not self.health_check:
+            return
+        self.health_checks += 1
+        if agent is None:
+            try:
+                agent = self._make_agent(candidate)
+            except Exception as e:  # noqa: BLE001
+                self._emergency_stop(f"could not construct the task-model controller for a health check: {e}")
+        llm = agent.memory_system.llm_controller.llm
+        inner = getattr(llm, "_inner", llm)  # bypass RecordingLLM: the canary is not part of any trace
+        try:
+            reply = inner.get_completion(HEALTH_PROMPT, temperature=0.0)
+        except Exception as e:  # noqa: BLE001
+            self._emergency_stop(f"health check at {where}: the call failed: {e}")
+        text = (reply or "").strip()
+        if looks_degenerate(text):
+            self._emergency_stop(f"health check at {where}: degenerate reply {text[:60]!r}")
+        if "ready" not in text.lower():
+            self._emergency_stop(f"health check at {where}: expected READY, got {text[:60]!r}")
+
+    def _emergency_stop(self, reason: str) -> None:
+        """Log, drop gepa.stop next to the run's stats file so GEPA ends at the
+        next iteration boundary, and raise so nothing from this evaluation is
+        scored or cached."""
+        self.health_failures += 1
+        logger.error(
+            "TASK MODEL UNHEALTHY -- %s. Stopping the run; check the Ollama host (nvidia-smi, "
+            "`ollama run <model> hello`) before resuming.",
+            reason,
+        )
+        if self.stats_path is not None:
+            try:
+                stop = self.stats_path.parent / "gepa.stop"
+                stop.parent.mkdir(parents=True, exist_ok=True)
+                stop.write_text(f"task model unhealthy: {reason}\n")
+            except OSError as e:
+                logger.warning("could not write gepa.stop: %s", e)
+        raise TaskModelUnhealthy(reason)
 
     # ------------------------------------------------------------------
     # mid-build checkpoints (docs/decisions/0017)
@@ -957,6 +1039,7 @@ class AMemGEPAAdapter:
             agent, trace, cache_hit, error = self._build_or_load(candidate, cand_hash, conv_id, turns)
             return agent, trace, cache_hit, error, 0
 
+        self._assert_task_model_healthy(candidate, where=f"proxy {conv_id}", agent=agent)
         evidence_idx, competitor_idx = self._select_renote_indices(agent, turns, questions)
         selected = sorted(evidence_idx | competitor_idx)
         recorder = agent.memory_system.llm_controller.llm
