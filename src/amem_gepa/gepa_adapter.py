@@ -233,6 +233,7 @@ class AMemGEPAAdapter:
         ensure_nltk: bool = True,
         frozen_components: Mapping[str, str] | None = None,
         task_think: bool = False,
+        task_num_ctx: int | None = None,
         seed_candidate: Mapping[str, str] | None = None,
         proxy_mode: str = "none",
         proxy_competitors_k: int = 10,
@@ -271,6 +272,12 @@ class AMemGEPAAdapter:
         # cache key: the same prompts build a different memory with thinking
         # on, so the two must never share a cache entry.
         self.task_think = bool(task_think)
+        # Ollama context window for every task-model call (paper_repro.num_ctx);
+        # None = the server's default. Recorded in build_meta.json, not in the
+        # cache key: it only changes a build when a prompt would otherwise
+        # have been truncated, and orphaning every existing build over that
+        # is the wrong trade -- compare runs by reading the meta.
+        self.task_num_ctx = int(task_num_ctx) if task_num_ctx else None
         self.model = model
         self.retrieve_k = retrieve_k
         self.temperature_c5 = temperature_c5
@@ -335,7 +342,7 @@ class AMemGEPAAdapter:
             # it was measured not to need there. Without this, the GEPA arm
             # and the baseline it is compared against would run the same
             # model under different generation settings.
-            _patch_ollama_chat(think=self.task_think)
+            _patch_ollama_chat(think=self.task_think, num_ctx=self.task_num_ctx)
 
     # ------------------------------------------------------------------
     # evaluate
@@ -511,6 +518,7 @@ class AMemGEPAAdapter:
             "conversation_id": conv_id,
             "n_turns": n_turns,
             "task_thinking": self.task_think,
+            "task_num_ctx": self.task_num_ctx,
             "created_at": datetime.now().isoformat(timespec="seconds"),
         }
 

@@ -160,6 +160,7 @@ def main(
         log_every=gepa_cfg.get("progress_log_every", 10),
         stats_path=run_dir / "adapter_stats.json",
         task_think=task_think,
+        task_num_ctx=cfg.get("paper_repro", {}).get("num_ctx"),
         **(
             {
                 "frozen_components": {c: t for c, t in baseline.items() if c != "note_construction"},

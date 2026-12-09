@@ -64,6 +64,7 @@ def main(
         ratio=r,
         temperature_c5=repro_cfg["temperature_c5"],
         think=bool(repro_cfg.get("thinking", False)),
+        num_ctx=repro_cfg.get("num_ctx"),
     )
 
     out_path = Path(output)

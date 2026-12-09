@@ -227,3 +227,12 @@ def test_claude_coach_logs_each_call_with_running_cost(caplog):
         lm("x")
     assert "[coach] call 1 -> claude-opus-5-5 (effort=high)" in caplog.text
     assert "in=5000 out=1500, run total $0.050" in caplog.text
+
+
+def test_ollama_coach_sends_num_ctx_when_configured():
+    from amem_gepa.reflection_lm import ReflectionSettings
+
+    s = ReflectionSettings.from_config("ollama/qwen3.5:9b", {"max_tokens": 512, "num_ctx": 32768})
+    assert s.num_ctx == 32768
+    assert "num_ctx=32768" in s.describe()
+    assert "server default" in ReflectionSettings.from_config("ollama/qwen3.5:9b", {}).describe()

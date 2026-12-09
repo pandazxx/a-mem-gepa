@@ -226,6 +226,13 @@ def main(
         )
     else:
         typer.echo(f"  components:           {', '.join(COMPONENTS)} (round-robin, all four mutable)")
+    if backend == "ollama":
+        ctx = cfg.get("paper_repro", {}).get("num_ctx")
+        typer.echo(
+            "  task context window:  "
+            + (f"num_ctx={ctx}" if ctx else "Ollama server default (often 4096 -- k=10 QA prompts and neighbour "
+               "prompts exceed that and are truncated silently; set paper_repro.num_ctx)")
+        )
     if proxy_mode != "none":
         typer.echo(
             f"  evaluation:           PROXY '{proxy_mode}' (docs/decisions/0020) -- seed-built memory, only "
@@ -330,6 +337,7 @@ def main(
         stats_path=run_dir / "adapter_stats.json",
         frozen_components=frozen,
         task_think=task_think,
+        task_num_ctx=cfg.get("paper_repro", {}).get("num_ctx"),
         seed_candidate=seed_candidate,
         proxy_mode=proxy_mode,
         proxy_competitors_k=gepa_cfg.get("proxy_competitors_k", 10),
