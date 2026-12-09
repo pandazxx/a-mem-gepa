@@ -278,18 +278,20 @@ _ollama_call_stats: list[dict] = []
 # baked into the closure so a later _patch_ollama_chat(think=...) call can
 # flip it even though the patch itself is installed only once.
 _ollama_think_default: bool = False
+_ollama_num_ctx: int | None = None
 
 
 def _ns_to_s(ns) -> float | None:
     return ns / 1e9 if ns is not None else None
 
 
-def _patch_ollama_chat(think: bool = False) -> None:
+def _patch_ollama_chat(think: bool = False, num_ctx: int | None = None) -> None:
     """Idempotent -- safe to call on every run_full_reproduction call
     (e.g. once per k-sweep value). The instrumentation is installed once;
     the `think` default it injects is updated on every call, so the last
     caller's setting wins (docs/decisions/0021)."""
-    global _ollama_think_default
+    global _ollama_think_default, _ollama_num_ctx
+    _ollama_num_ctx = int(num_ctx) if num_ctx else None
     import ollama
 
     _ollama_think_default = bool(think)
@@ -305,6 +307,13 @@ def _patch_ollama_chat(think: bool = False) -> None:
         # pass it explicitly has its choice respected rather than
         # silently fought.
         kwargs.setdefault("think", _ollama_think_default)
+        # Context window (num_ctx). The vendored controllers pass only
+        # temperature, so the Ollama server default applies -- 4096 on many
+        # installs, far below a k=10 QA prompt or an update-neighbours
+        # prompt, and Ollama truncates silently. setdefault: a caller that
+        # sets num_ctx explicitly keeps it.
+        if _ollama_num_ctx:
+            kwargs.setdefault("options", {}).setdefault("num_ctx", _ollama_num_ctx)
         call_start = time.monotonic()
         response = original_chat(*args, **kwargs)
         wall_elapsed = time.monotonic() - call_start
@@ -390,6 +399,7 @@ def run_full_reproduction(
     temperature_c5: float = 0.5,
     results_dir: Path = Path("results/paper_repro"),
     think: bool = False,
+    num_ctx: int | None = None,
 ) -> dict:
     """Ported from test_advanced_robust.py:evaluate_dataset, redirecting
     cache/log/output paths under `results_dir` instead of the vendored
@@ -407,17 +417,17 @@ def run_full_reproduction(
     if backend == "ollama":
         # `think` is docs/decisions/0016's switch, configurable since 0021
         # (`paper_repro.thinking`); False matches every reported run so far.
-        _patch_ollama_chat(think=think)
+        _patch_ollama_chat(think=think, num_ctx=num_ctx)
 
     # Imported here, not at module level: importing test_advanced_robust
     # eagerly loads a SentenceTransformer model and does NLTK downloads at
     # import time -- fine for an actual run, but means every caller of this
     # module (including tests that only want e.g. path helpers) would pay
     # that cost otherwise.
-    from test_advanced_robust import RobustAdvancedMemAgent
-    from load_dataset import load_locomo_dataset
-    from utils import calculate_metrics, aggregate_metrics
     from llm_text_parsers import parse_plain_text_answer
+    from load_dataset import load_locomo_dataset
+    from test_advanced_robust import RobustAdvancedMemAgent
+    from utils import aggregate_metrics, calculate_metrics
 
     eval_logger = logging.getLogger("amem_gepa.paper_repro")
 

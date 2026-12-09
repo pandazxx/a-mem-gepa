@@ -68,6 +68,11 @@ class ReflectionSettings:
     # Anthropic only: low | medium | high | xhigh | max. None -> "high".
     effort: str | None = None
     max_tokens: int = 16000
+    # Ollama only: context window (num_ctx) for coach calls. None = the
+    # server's default, which on many installs is 4096 -- smaller than a
+    # reflection prompt with five dossier examples. Ollama truncates
+    # silently, dropping the start of the prompt.
+    num_ctx: int | None = None
     # Stop the GEPA run when cumulative coach spend exceeds this (USD).
     # Only meaningful for metered backends; Ollama always reports $0.
     max_cost_usd: float | None = None
@@ -95,6 +100,7 @@ class ReflectionSettings:
             thinking=thinking,
             effort=effort,
             max_tokens=int(cfg.get("max_tokens", 16000)),
+            num_ctx=None if cfg.get("num_ctx") is None else int(cfg["num_ctx"]),
             max_cost_usd=None if cfg.get("max_cost_usd") is None else float(cfg["max_cost_usd"]),
             fallbacks=bool(cfg.get("fallbacks", True)),
             request_timeout_s=(
@@ -115,9 +121,10 @@ class ReflectionSettings:
         if self.provider == "ollama":
             think = "model default (on for qwen3.5)" if self.thinking is None else ("on" if self.thinking else "off")
             timeout = f"{self.request_timeout_s:.0f}s" if self.request_timeout_s else "none"
+            ctx = f"num_ctx={self.num_ctx}" if self.num_ctx else "num_ctx=server default (check: often 4096)"
             return (
                 f"{self.model} via native ollama, thinking {think}, max_tokens={self.max_tokens}, "
-                f"timeout {timeout}, $0"
+                f"{ctx}, timeout {timeout}, $0"
             )
         if self.provider == "anthropic":
             cap = f", cost cap ${self.max_cost_usd:.2f}" if self.max_cost_usd is not None else ", NO cost cap"
@@ -182,6 +189,8 @@ class OllamaReflectionLM(_Tracked):
             "messages": messages,
             "options": {"num_predict": self.settings.max_tokens},
         }
+        if self.settings.num_ctx:
+            kwargs["options"]["num_ctx"] = self.settings.num_ctx
         if self.settings.thinking is not None:
             kwargs["think"] = self.settings.thinking
         prompt_chars = sum(len(str(m.get("content", ""))) for m in messages)

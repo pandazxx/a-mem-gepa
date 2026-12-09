@@ -133,6 +133,7 @@ def main(
         temperature_c5=repro_cfg["temperature_c5"],
         results_dir=RESULTS_DIR,
         think=bool(repro_cfg.get("thinking", False)),
+        num_ctx=repro_cfg.get("num_ctx"),
     )
 
     print()

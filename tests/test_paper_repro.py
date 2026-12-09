@@ -1022,3 +1022,27 @@ def test_patch_ollama_chat_is_idempotent(monkeypatch):
     assert len(_ollama_call_stats) == 1, "double-wrapping would record two entries for one chat() call"
 
     _ollama_call_stats.clear()
+
+
+def test_patch_ollama_chat_injects_num_ctx_without_overriding_an_explicit_one(monkeypatch):
+    import types
+
+    seen = []
+    fake = types.ModuleType("ollama")
+
+    def chat(*args, **kwargs):
+        seen.append(kwargs)
+        return {"message": {"content": "ok"}}
+
+    fake.chat = chat
+    monkeypatch.setitem(sys.modules, "ollama", fake)
+    from amem_gepa.paper_repro import _patch_ollama_chat
+
+    _patch_ollama_chat(think=False, num_ctx=32768)
+    sys.modules["ollama"].chat(model="m", messages=[], options={"temperature": 0.7})
+    assert seen[-1]["options"] == {"temperature": 0.7, "num_ctx": 32768}
+    sys.modules["ollama"].chat(model="m", messages=[], options={"num_ctx": 8192})
+    assert seen[-1]["options"]["num_ctx"] == 8192, "an explicit num_ctx must win"
+    _patch_ollama_chat(think=False, num_ctx=None)
+    sys.modules["ollama"].chat(model="m", messages=[])
+    assert "num_ctx" not in seen[-1].get("options", {})

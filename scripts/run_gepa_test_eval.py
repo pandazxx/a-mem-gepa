@@ -173,6 +173,7 @@ def main(
         stats_path=run_dir / "adapter_stats.json",
         qa_temperature=qa_temperature,
         task_think=task_think,
+        task_num_ctx=cfg.get("paper_repro", {}).get("num_ctx"),
         **(
             {
                 "frozen_components": {c: t for c, t in baseline.items() if c != "note_construction"},

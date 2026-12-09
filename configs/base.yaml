@@ -81,7 +81,14 @@ gepa:
     thinking: null
     # Anthropic only: low | medium | high | xhigh | max (null -> high).
     effort: null
+    # Output cap (Ollama num_predict / Anthropic max_tokens). Thinking tokens
+    # count against it on Ollama; 16k has not been hit in practice.
     max_tokens: 16000
+    # Ollama only: context window for coach calls. null = server default.
+    # A reflection prompt with 5 dossier examples is ~8-12k tokens; on many
+    # Ollama installs the default is 4096 and the prompt is truncated from
+    # the front, silently. 32768 fits qwen3.5:9b on a 32 GB V100.
+    num_ctx: null
     # Stop the run when the coach has spent this much (USD). The coach makes
     # ~1 call per GEPA iteration (stage 1: 14 calls), so a stage on
     # claude-opus-5-5 is on the order of $1-3; this cap is a safety net, not
@@ -161,6 +168,13 @@ paper_repro:
   retrieve_k: 10  # their default; the paper's headline numbers used a per-model k-sweep
   ratio: 1.0       # fraction of the 10 conversations to evaluate; 1.0 = all
   temperature_c5: 0.5  # matches their --temperature_c5 default
+  # Ollama only: context window (num_ctx) for every TASK-model call -- memory
+  # building and QA, in `just reproduce`, `just k-sweep`, GEPA and
+  # `just gepa-test-eval`. null = the Ollama server default. Check it with
+  # `ollama show <model>` (Parameters) and the server log for "truncat":
+  # an update-neighbours prompt or a k=10 QA prompt can exceed 4096 tokens.
+  # Recorded in each build's build_meta.json (not in the cache key).
+  num_ctx: null
   # Ollama thinking mode for the TASK model -- `just reproduce`, `just
   # k-sweep`, GEPA builds/QA and `just gepa-test-eval` all read this one
   # knob, so baseline and candidate arms always run the same setting.
